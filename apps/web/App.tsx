@@ -1,4 +1,17 @@
 import { useEffect, useMemo, useState } from "react";
+import {
+  Button,
+  Dialog,
+  FormField,
+  IconButton,
+  Input,
+  Panel,
+  SegmentedControl,
+  Select,
+  Status,
+  Tag,
+  Textarea,
+} from "@tws-ui/core/react";
 import { Database, Dices, Download, RefreshCw, Upload } from "lucide-react";
 import {
   BundledStarterDataProvider,
@@ -8,7 +21,7 @@ import {
   exportDropsAsJson,
   exportDropsAsMarkdownTable,
   generateBatch,
-  listItemRoles,
+  listTemplateContextFilters,
   type GeneratedDrop,
   type LootDataPack,
   type LootDataProvider,
@@ -56,6 +69,11 @@ function detectInitialProvider(): LootDataProvider {
   return new BundledStarterDataProvider();
 }
 
+const ROLL_SIZE_OPTIONS = [1, 4, 6, 8, 10, 12, 20].map((n) => ({
+  value: String(n),
+  label: n === 1 ? "Single Result (1)" : `Roll Table (d${n})`,
+}));
+
 export function App() {
   const [provider, setProvider] = useState<LootDataProvider>(() => detectInitialProvider());
   const [pack, setPack] = useState<LootDataPack | null>(null);
@@ -63,7 +81,7 @@ export function App() {
   const [error, setError] = useState<string | null>(null);
 
   const [templateId, setTemplateId] = useState("");
-  const [itemRole, setItemRole] = useState("any");
+  const [contextFilters, setContextFilters] = useState<Record<string, string>>({});
   const [seed, setSeed] = useState("encounter-table-01");
   const [batchCount, setBatchCount] = useState(6);
 
@@ -85,7 +103,7 @@ export function App() {
         setTemplateId((prev) =>
           loaded.templates.some((t) => t.id === prev) ? prev : loaded.templates[0]?.id ?? ""
         );
-        setItemRole("any");
+        setContextFilters({});
       })
       .catch((err: unknown) => {
         if (!active) return;
@@ -99,34 +117,44 @@ export function App() {
     };
   }, [provider]);
 
-  const roles = useMemo(() => (pack ? listItemRoles(pack) : []), [pack]);
   const selectedTemplate = useMemo(
     () => pack?.templates.find((t) => t.id === templateId) ?? null,
     [pack, templateId]
   );
-  const templateUsesItemRole = useMemo(
+
+  const availableContextFilters = useMemo(
+    () => (pack && templateId ? listTemplateContextFilters(pack, templateId) : []),
+    [pack, templateId]
+  );
+
+  const activeFilterCount = useMemo(
     () =>
-      Boolean(
-        selectedTemplate?.slots.some(
-          (slot) => slot.selector?.relationship?.objectFromContext === "itemRole"
-        )
-      ),
-    [selectedTemplate]
+      availableContextFilters.filter(
+        (f) => contextFilters[f.contextKey] && contextFilters[f.contextKey] !== "any"
+      ).length,
+    [availableContextFilters, contextFilters]
   );
 
   const drops: GeneratedDrop[] = useMemo(() => {
     if (!pack || !templateId) return [];
+    const ctx: Record<string, string | undefined> = { seed: seed.trim() || "default" };
+    for (const f of availableContextFilters) {
+      const chosen = contextFilters[f.contextKey];
+      if (chosen && chosen !== "any") {
+        ctx[f.contextKey] = chosen;
+      }
+    }
     try {
-      return generateBatch(
-        pack,
-        templateId,
-        { seed: seed.trim() || "default", itemRole: itemRole === "any" ? undefined : itemRole },
-        batchCount
-      );
+      return generateBatch(pack, templateId, ctx as { seed: string; [key: string]: string | undefined }, batchCount);
     } catch {
       return [];
     }
-  }, [pack, templateId, seed, itemRole, batchCount]);
+  }, [pack, templateId, seed, availableContextFilters, contextFilters, batchCount]);
+
+  const handleTemplateChange = (nextTemplateId: string) => {
+    setTemplateId(nextTemplateId);
+    setContextFilters({});
+  };
 
   const handleLoadCustomJson = () => {
     try {
@@ -157,6 +185,18 @@ export function App() {
     }
   };
 
+  const sourceLabel =
+    provider.sourceKind === "studio-starter"
+      ? "Studio Starter"
+      : provider.sourceKind === "custom-json"
+        ? "Custom Data"
+        : "Read-Only API";
+
+  const primaryRollLabel =
+    pack && !pack.release.releaseId.startsWith("encounter")
+      ? "Roll Fresh Results"
+      : "Roll Fresh Encounter";
+
   return (
     <div className="app-shell">
       <header className="top-bar">
@@ -168,138 +208,228 @@ export function App() {
         </div>
 
         <div className="pill-bar">
-          <button
-            type="button"
-            className="pill-btn active-source"
-            title="Switch between studio starter data, your own custom JSON pack, or a read-only API endpoint"
-            onClick={() => {
-              setSourceError(null);
-              setSourceModalOpen(true);
+          <Dialog
+            open={sourceModalOpen}
+            onOpenChange={(open) => {
+              if (open) setSourceError(null);
+              setSourceModalOpen(open);
             }}
+            title="Read-Only Data Source"
+            description="Consume the bundled studio starter pack, upload or paste your own pw-loot-data-pack/1 JSON, or connect to a read-only HTTPS JSON endpoint."
+            trigger={
+              <Button
+                type="button"
+                variant="subtle"
+                size="compact"
+                icon={<Database size={14} />}
+                title="Switch between studio starter data, custom JSON, or a read-only API endpoint"
+              >
+                {sourceLabel}
+              </Button>
+            }
           >
-            <Database size={14} />
-            <span>{provider.sourceKind === "studio-starter" ? "Studio Starter" : provider.sourceKind === "custom-json" ? "Custom Data" : "Read-Only API"}</span>
-          </button>
+            <div className="dialog-body">
+              <SegmentedControl
+                label="Data source mode"
+                value={sourceTab}
+                onChange={(next) => {
+                  setSourceError(null);
+                  setSourceTab(next);
+                }}
+                options={[
+                  { value: "starter", label: "Studio Starter" },
+                  { value: "custom", label: "Custom JSON" },
+                  { value: "api", label: "Read-Only API" },
+                ]}
+              />
 
-          <button
+              {sourceError && <div className="banner-error">{sourceError}</div>}
+
+              {sourceTab === "starter" && (
+                <div className="dialog-body">
+                  <p className="slot-desc" style={{ margin: 0 }}>
+                    Bundled studio-original approved projection encounter-proactive-foundation-001 (612 concepts, 556 relationships, 34 contextual templates across random encounters and proactive hooks; zero third-party rules text or weights).
+                  </p>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    onClick={() => {
+                      setProvider(new BundledStarterDataProvider());
+                      setSourceModalOpen(false);
+                    }}
+                  >
+                    Use Studio Starter Pack
+                  </Button>
+                </div>
+              )}
+
+              {sourceTab === "custom" && (
+                <div className="dialog-body">
+                  <FormField label="Upload pw-loot-data-pack/1 JSON File">
+                    <input
+                      type="file"
+                      accept="application/json,.json"
+                      onChange={(e) => void handleFileUpload(e.target.files?.[0] ?? null)}
+                    />
+                  </FormField>
+                  <FormField label="Or Paste JSON Directly">
+                    <Textarea
+                      rows={7}
+                      value={customJsonText}
+                      onChange={(e) => setCustomJsonText(e.target.value)}
+                      placeholder='{"schemaVersion":"pw-loot-data-pack/1", ...}'
+                    />
+                  </FormField>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    icon={<Upload size={15} />}
+                    onClick={handleLoadCustomJson}
+                    disabled={!customJsonText.trim()}
+                  >
+                    Load Custom JSON Pack
+                  </Button>
+                </div>
+              )}
+
+              {sourceTab === "api" && (
+                <div className="dialog-body">
+                  <FormField label="Read-Only HTTPS GET Endpoint">
+                    <Input
+                      type="url"
+                      value={apiUrlInput}
+                      onChange={(e) => setApiUrlInput(e.target.value)}
+                      placeholder="https://example.org/api/reference/projections/encounter-proactive-foundation-001"
+                    />
+                  </FormField>
+                  <Button
+                    type="button"
+                    variant="primary"
+                    onClick={handleLoadApi}
+                    disabled={!apiUrlInput.trim()}
+                  >
+                    Connect Read-Only Endpoint
+                  </Button>
+                </div>
+              )}
+            </div>
+          </Dialog>
+
+          <Button
             type="button"
-            className="pill-btn"
+            variant="secondary"
+            size="compact"
+            icon={<Download size={14} />}
             disabled={drops.length === 0}
             title="Download roll table as Markdown"
             onClick={() => triggerDownload(`encounter-table-${seed}.md`, exportDropsAsMarkdownTable(drops), "text/markdown")}
           >
-            <Download size={14} />
-            <span>MD</span>
-          </button>
+            MD
+          </Button>
 
-          <button
+          <Button
             type="button"
-            className="pill-btn"
+            variant="secondary"
+            size="compact"
+            icon={<Download size={14} />}
             disabled={drops.length === 0}
             title="Download roll table as CSV (books / card decks)"
             onClick={() => triggerDownload(`encounter-table-${seed}.csv`, exportDropsAsCsv(drops), "text/csv")}
           >
-            <Download size={14} />
-            <span>CSV</span>
-          </button>
+            CSV
+          </Button>
 
-          <button
+          <Button
             type="button"
-            className="pill-btn"
+            variant="secondary"
+            size="compact"
+            icon={<Download size={14} />}
             disabled={drops.length === 0}
             title="Download structured JSON export"
             onClick={() => triggerDownload(`encounter-table-${seed}.json`, exportDropsAsJson(drops), "application/json")}
           >
-            <Download size={14} />
-            <span>JSON</span>
-          </button>
+            JSON
+          </Button>
         </div>
       </header>
 
       <main className="workspace">
-        <section className="panel" aria-label="Generator Controls">
+        <Panel className="controls-panel" elevation="raised" aria-label="Generator Controls">
           <h2 className="panel-title">Generator Controls</h2>
 
-          <div className="field">
-            <label htmlFor="tpl-select">Template</label>
-            <select
-              id="tpl-select"
+          <Button
+            type="button"
+            variant="primary"
+            icon={<Dices size={16} />}
+            onClick={() => setSeed(randomSeed())}
+            disabled={!pack}
+          >
+            {primaryRollLabel}
+          </Button>
+
+          <FormField label="Template">
+            <Select
+              label="Template"
               value={templateId}
-              onChange={(e) => setTemplateId(e.target.value)}
-              disabled={!pack}
+              onValueChange={handleTemplateChange}
+              placeholder="Choose a template…"
+              options={(pack?.templates ?? []).map((t) => ({
+                value: t.id,
+                label: t.label ?? t.id,
+              }))}
+            />
+          </FormField>
+
+          {availableContextFilters.map((filter) => (
+            <FormField
+              key={filter.contextKey}
+              label={`${filter.label} Filter (Optional)`}
             >
-              {pack?.templates.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.label ?? t.id}
-                </option>
-              ))}
-            </select>
-          </div>
+              <Select
+                label={`${filter.label} Filter`}
+                value={contextFilters[filter.contextKey] ?? "any"}
+                onValueChange={(nextVal) =>
+                  setContextFilters((prev) => ({ ...prev, [filter.contextKey]: nextVal }))
+                }
+                options={[
+                  { value: "any", label: `Any compatible ${filter.label.toLowerCase()}` },
+                  ...filter.options.map((opt) => ({
+                    value: opt.id,
+                    label: opt.label ?? opt.id,
+                  })),
+                ]}
+              />
+            </FormField>
+          ))}
 
-          {roles.length > 0 && templateUsesItemRole && (
-            <div className="field">
-              <label htmlFor="role-select">Item Role Filter (Optional)</label>
-              <select
-                id="role-select"
-                value={itemRole}
-                onChange={(e) => setItemRole(e.target.value)}
-                disabled={!pack}
-              >
-                <option value="any">Any compatible role</option>
-                {roles.map((r) => (
-                  <option key={r.id} value={r.id}>
-                    {r.label ?? r.id}
-                  </option>
-                ))}
-              </select>
-            </div>
-          )}
+          <FormField label="Roll Table Size">
+            <Select
+              label="Roll Table Size"
+              value={String(batchCount)}
+              onValueChange={(v) => setBatchCount(Number(v))}
+              options={ROLL_SIZE_OPTIONS}
+            />
+          </FormField>
 
-          <div className="field">
-            <label htmlFor="count-select">Entries / Roll Table Size</label>
-            <select
-              id="count-select"
-              value={batchCount}
-              onChange={(e) => setBatchCount(Number(e.target.value))}
-            >
-              {[1, 4, 6, 8, 10, 12, 20].map((n) => (
-                <option key={n} value={n}>
-                  {n === 1 ? "Single Result (1)" : `Roll Table (d${n})`}
-                </option>
-              ))}
-            </select>
-          </div>
-
-          <div className="field">
-            <label htmlFor="seed-input">Deterministic Seed</label>
+          <FormField label="Deterministic Seed">
             <div className="seed-row">
-              <input
+              <Input
                 id="seed-input"
+                name="seed"
                 type="text"
+                aria-label="Deterministic Seed"
                 value={seed}
                 onChange={(e) => setSeed(e.target.value)}
                 placeholder="Enter any seed..."
               />
-              <button
+              <IconButton
                 type="button"
-                className="pill-btn"
-                title="Roll a fresh deterministic seed"
+                label="Roll a fresh deterministic seed"
+                icon={<RefreshCw size={14} />}
                 onClick={() => setSeed(randomSeed())}
-              >
-                <RefreshCw size={14} />
-              </button>
+              />
             </div>
-          </div>
-
-          <button
-            type="button"
-            className="primary-btn"
-            onClick={() => setSeed(randomSeed())}
-            disabled={!pack}
-          >
-            <Dices size={16} />
-            <span>Roll Fresh Encounter</span>
-          </button>
+          </FormField>
 
           {selectedTemplate && (
             <div className="meta-strip">
@@ -317,11 +447,11 @@ export function App() {
               </div>
             </div>
           )}
-        </section>
+        </Panel>
 
         <section aria-label="Generated Results">
           {error && <div className="banner-error">{error}</div>}
-          {loading && <div className="panel">Loading read-only data pack…</div>}
+          {loading && <Panel className="controls-panel">Loading read-only data pack…</Panel>}
 
           {!loading && pack && (
             <>
@@ -329,15 +459,20 @@ export function App() {
                 <h2 className="results-title">
                   {selectedTemplate?.label ?? "Generated Results"} ({drops.length === 1 ? "1 result" : `d${drops.length}`})
                 </h2>
-                <span className="tag">Seed: {seed}</span>
+                <div className="results-tags">
+                  {activeFilterCount > 0 && (
+                    <Status tone="info">{activeFilterCount} context {activeFilterCount === 1 ? "filter" : "filters"} active</Status>
+                  )}
+                  <Tag>Seed: {seed}</Tag>
+                </div>
               </div>
 
               <div className="drop-grid">
                 {drops.map((drop) => (
-                  <article key={`${drop.seed}-${drop.dropIndex}`} className="drop-card">
+                  <Panel key={`${drop.seed}-${drop.dropIndex}`} className="drop-card">
                     <div className="drop-card-head">
                       <span className="drop-index">#{drop.dropIndex}</span>
-                      <span className="tag">{drop.outputKind}</span>
+                      <Tag>{drop.outputKind}</Tag>
                     </div>
 
                     {drop.slots.map((slot) => (
@@ -345,6 +480,7 @@ export function App() {
                         <span className="slot-label">
                           {slot.slotName} · {slot.candidateCount} candidates ·{" "}
                           {slot.weightingApplied === "custom-weights" ? "weighted" : "uniform"}
+                          {slot.relationshipApplied ? " · filtered" : ""}
                         </span>
                         {slot.status === "no-candidate" ? (
                           <span className="slot-empty">No matching candidate for current filter</span>
@@ -360,7 +496,7 @@ export function App() {
                         )}
                       </div>
                     ))}
-                  </article>
+                  </Panel>
                 ))}
               </div>
             </>
@@ -374,96 +510,6 @@ export function App() {
           {pack ? pack.release.attribution : "Read-only open generator · Bring your own pw-loot-data-pack/1 JSON or read-only API"}
         </span>
       </footer>
-
-      {sourceModalOpen && (
-        <div className="modal-backdrop" onClick={() => setSourceModalOpen(false)}>
-          <div className="modal-box" onClick={(e) => e.stopPropagation()}>
-            <h2 className="panel-title">Read-Only Data Source</h2>
-            <p className="slot-desc" style={{ marginTop: 0, marginBottom: 12 }}>
-              Encounter Table consumes read-only <code>pw-loot-data-pack/1</code> datasets. Use the bundled studio starter
-              pack, load your own custom JSON file, or point at a read-only HTTPS JSON API.
-            </p>
-
-            <div className="modal-tabs">
-              <button type="button" className={`pill-btn ${sourceTab === "starter" ? "active-source" : ""}`} onClick={() => setSourceTab("starter")}>
-                Studio Starter
-              </button>
-              <button type="button" className={`pill-btn ${sourceTab === "custom" ? "active-source" : ""}`} onClick={() => setSourceTab("custom")}>
-                Custom JSON
-              </button>
-              <button type="button" className={`pill-btn ${sourceTab === "api" ? "active-source" : ""}`} onClick={() => setSourceTab("api")}>
-                Read-Only API
-              </button>
-            </div>
-
-            {sourceError && <div className="banner-error">{sourceError}</div>}
-
-            {sourceTab === "starter" && (
-              <div>
-                <p className="slot-desc">
-                  Bundled studio-original approved projection `encounter-proactive-foundation-001` (612 concepts, 556 relationships, 34 contextual templates across random encounters, spatial hooks, and proactive roleplaying; zero third-party rules text or weights).
-                </p>
-                <button
-                  type="button"
-                  className="primary-btn"
-                  onClick={() => {
-                    setProvider(new BundledStarterDataProvider());
-                    setSourceModalOpen(false);
-                  }}
-                >
-                  Use Studio Starter Pack
-                </button>
-              </div>
-            )}
-
-            {sourceTab === "custom" && (
-              <div>
-                <div className="field">
-                  <label htmlFor="custom-file">Upload pw-loot-data-pack/1 JSON File</label>
-                  <input
-                    id="custom-file"
-                    type="file"
-                    accept="application/json,.json"
-                    onChange={(e) => void handleFileUpload(e.target.files?.[0] ?? null)}
-                  />
-                </div>
-                <div className="field">
-                  <label htmlFor="custom-json">Or Paste JSON Directly</label>
-                  <textarea
-                    id="custom-json"
-                    rows={8}
-                    value={customJsonText}
-                    onChange={(e) => setCustomJsonText(e.target.value)}
-                    placeholder='{"schemaVersion":"pw-loot-data-pack/1", ...}'
-                  />
-                </div>
-                <button type="button" className="primary-btn" onClick={handleLoadCustomJson} disabled={!customJsonText.trim()}>
-                  <Upload size={15} />
-                  <span>Load Custom JSON Pack</span>
-                </button>
-              </div>
-            )}
-
-            {sourceTab === "api" && (
-              <div>
-                <div className="field">
-                  <label htmlFor="api-url">Read-Only HTTPS GET Endpoint</label>
-                  <input
-                    id="api-url"
-                    type="url"
-                    value={apiUrlInput}
-                    onChange={(e) => setApiUrlInput(e.target.value)}
-                    placeholder="https://example.org/api/reference/projections/encounter-proactive-foundation-001"
-                  />
-                </div>
-                <button type="button" className="primary-btn" onClick={handleLoadApi} disabled={!apiUrlInput.trim()}>
-                  Connect Read-Only Endpoint
-                </button>
-              </div>
-            )}
-          </div>
-        </div>
-      )}
     </div>
   );
 }

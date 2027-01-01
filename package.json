@@ -19,7 +19,8 @@
   "dependencies": {
     "lucide-react": "^0.561.0",
     "react": "^19.2.3",
-    "react-dom": "^19.2.3"
+    "react-dom": "^19.2.3",
+    "@tws-ui/core": "git+https://github.com/Three-Wheeled-Sloth-Studio/TWS-UI.git#9750dd5490daade0bcb833c3ca6119f8060845e8"
   },
   "devDependencies": {
     "@types/node": "^24.10.4",

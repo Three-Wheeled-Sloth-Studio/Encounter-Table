@@ -9,6 +9,41 @@ import type {
   TemplateSlot,
 } from "./types.js";
 
+export interface TemplateContextFilter {
+  contextKey: string;
+  label: string;
+  options: ProjectedConcept[];
+}
+
+function formatContextKeyLabel(contextKey: string): string {
+  const withoutId = contextKey.endsWith("Id") && contextKey.length > 2 ? contextKey.slice(0, -2) : contextKey;
+  const spaced = withoutId.replace(/([a-z0-9])([A-Z])/g, "$1 $2");
+  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
+}
+
+function baseSlotPool(
+  pack: LootDataPack,
+  conceptMap: Map<string, ProjectedConcept>,
+  slot: TemplateSlot
+): ProjectedConcept[] {
+  const sel = slot.selector ?? {};
+  let pool: ProjectedConcept[];
+  if (Array.isArray(sel.ids) && sel.ids.length > 0) {
+    pool = sel.ids
+      .map((id) => conceptMap.get(id))
+      .filter((c): c is ProjectedConcept => c !== undefined);
+  } else {
+    pool = [...pack.concepts];
+  }
+  if (sel.kind) {
+    pool = pool.filter((c) => c.kind === sel.kind);
+  }
+  if (sel.category) {
+    pool = pool.filter((c) => c.category === sel.category);
+  }
+  return pool;
+}
+
 function pickWeighted(
   candidates: ProjectedConcept[],
   weights: Record<string, number> | undefined,
@@ -43,22 +78,7 @@ function resolveSlot(
   rand: () => number
 ): SlotResolution {
   const sel = slot.selector ?? {};
-  let pool: ProjectedConcept[];
-
-  if (Array.isArray(sel.ids) && sel.ids.length > 0) {
-    pool = sel.ids
-      .map((id) => conceptMap.get(id))
-      .filter((c): c is ProjectedConcept => c !== undefined);
-  } else {
-    pool = [...pack.concepts];
-  }
-
-  if (sel.kind) {
-    pool = pool.filter((c) => c.kind === sel.kind);
-  }
-  if (sel.category) {
-    pool = pool.filter((c) => c.category === sel.category);
-  }
+  let pool = baseSlotPool(pack, conceptMap, slot);
 
   let relationshipApplied: string | null = null;
   if (sel.relationship) {
@@ -75,7 +95,6 @@ function resolveSlot(
     }
   }
 
-  // Deterministic ordering before selection so results never depend on input order.
   pool.sort((a, b) => a.id.localeCompare(b.id));
 
   if (pool.length === 0) {
@@ -117,6 +136,56 @@ export function listItemRoles(pack: LootDataPack): ProjectedConcept[] {
   return pack.concepts
     .filter((c) => c.kind === "item_role")
     .sort((a, b) => (a.label ?? a.id).localeCompare(b.label ?? b.id));
+}
+
+/**
+ * Inspects a template's relationship selectors and returns every dynamic context filter
+ * (`objectFromContext`) that has at least one viable target matching the slot's pool.
+ */
+export function listTemplateContextFilters(
+  pack: LootDataPack,
+  templateId: string
+): TemplateContextFilter[] {
+  const tpl = pack.templates.find((t) => t.id === templateId);
+  if (!tpl) return [];
+
+  const conceptMap = new Map(pack.concepts.map((c) => [c.id, c]));
+  const optionsByKey = new Map<string, Map<string, ProjectedConcept>>();
+
+  for (const slot of tpl.slots) {
+    const rf = slot.selector?.relationship;
+    if (!rf?.objectFromContext) continue;
+    const poolIds = new Set(baseSlotPool(pack, conceptMap, slot).map((c) => c.id));
+    if (poolIds.size === 0) continue;
+
+    let bucket = optionsByKey.get(rf.objectFromContext);
+    if (!bucket) {
+      bucket = new Map<string, ProjectedConcept>();
+      optionsByKey.set(rf.objectFromContext, bucket);
+    }
+
+    for (const rel of pack.relationships) {
+      if (rel.typeId !== rf.typeId || !poolIds.has(rel.subjectId)) continue;
+      const targetConcept = conceptMap.get(rel.objectId);
+      if (targetConcept) {
+        bucket.set(targetConcept.id, targetConcept);
+      }
+    }
+  }
+
+  const filters: TemplateContextFilter[] = [];
+  for (const [contextKey, bucket] of optionsByKey.entries()) {
+    if (bucket.size === 0) continue;
+    const options = [...bucket.values()].sort((a, b) =>
+      (a.label ?? a.id).localeCompare(b.label ?? b.id)
+    );
+    filters.push({
+      contextKey,
+      label: formatContextKeyLabel(contextKey),
+      options,
+    });
+  }
+  return filters;
 }
 
 export function generateDrop(

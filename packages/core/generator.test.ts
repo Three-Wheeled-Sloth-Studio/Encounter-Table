@@ -8,6 +8,7 @@ import {
   exportDropsAsMarkdownTable,
   generateBatch,
   generateDrop,
+  listTemplateContextFilters,
   validateLootDataPack,
 } from "./index.js";
 
@@ -92,5 +93,20 @@ describe("Encounter Table Core Engine", () => {
     expect(mdOut).toContain(`# ${firstTpl.label ?? firstTpl.id} (d4)`);
     const csvOut = exportDropsAsCsv(drops);
     expect(csvOut.split("\n")[0]).toContain("roll,seed,template_id,");
+  });
+
+  it("discovers dynamic relationship context filters guaranteed to yield candidates", () => {
+    const pack = validateLootDataPack(starterPackRaw);
+    const discovered = pack.templates.flatMap((t) =>
+      listTemplateContextFilters(pack, t.id).map((f) => ({ templateId: t.id, filter: f }))
+    );
+    expect(discovered.length).toBeGreaterThan(0);
+    const first = discovered[0]!;
+    const chosenId = first.filter.options[0]!.id;
+    const drop = generateDrop(pack, first.templateId, {
+      seed: "ctx-filter-check",
+      [first.filter.contextKey]: chosenId,
+    });
+    expect(drop.slots.some((s) => s.relationshipApplied?.endsWith(`-> ${chosenId}`) && s.selected.length > 0)).toBe(true);
   });
 });
