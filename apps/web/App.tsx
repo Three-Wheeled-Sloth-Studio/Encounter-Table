@@ -20,6 +20,7 @@ import {
   ReadOnlyApiDataProvider,
   buildGeneratorSaveMessage,
   detectGeneratorHostContext,
+  describeReplay,
   parseGeneratorSaveAckMessage,
   exportDropsAsCsv,
   exportDropsAsJson,
@@ -105,6 +106,7 @@ export function App() {
   useEffect(() => {
     let active = true;
     setLoading(true);
+    setPack(null);
     setError(null);
     provider
       .loadPack()
@@ -189,32 +191,37 @@ export function App() {
     return () => window.removeEventListener("message", onMessage);
   }, [canSaveToHost, hostContext]);
 
-  const handleSaveToProject = () => {
-    if (!canSaveToHost || !hostContext?.projectId || !pack || !selectedTemplate || drops.length === 0) return;
+  const handleSaveToProject = async () => {
+    if (!canSaveToHost || !hostContext?.projectId || !pack || !selectedTemplate || drops.length === 0 || loading || savingToProject) return;
     const requestId = `save-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
     pendingSaveRequestId.current = requestId;
     setSavingToProject(true);
     setHostSaveStatus(null);
-    const activeContext: Record<string, string> = {};
-    for (const f of availableContextFilters) {
-      const chosen = contextFilters[f.contextKey];
-      if (chosen && chosen !== "any") activeContext[f.contextKey] = chosen;
+    const activeContext = { ...drops[0]!.context };
+    delete activeContext.seed;
+    try {
+      const replay = await describeReplay(pack, provider.sourceKind);
+      const message = buildGeneratorSaveMessage({
+        schemaVersion: PW_GENERATOR_RESULT_SCHEMA,
+        requestId,
+        projectId: hostContext.projectId,
+        sourceTool: "encounter-table",
+        title: `${selectedTemplate.label ?? selectedTemplate.id} (${seed.trim() || "default"})`,
+        releaseId: pack.release.releaseId,
+        templateId: selectedTemplate.id,
+        templateLabel: selectedTemplate.label ?? selectedTemplate.id,
+        seed: seed.trim() || "default",
+        batchCount,
+        context: activeContext,
+        drops,
+        replay,
+      });
+      window.parent.postMessage(message, hostContext.hostOrigin);
+    } catch (caught) {
+      pendingSaveRequestId.current = null;
+      setSavingToProject(false);
+      setHostSaveStatus({ tone: "danger", text: caught instanceof Error ? caught.message : "Could not fingerprint and save this result." });
     }
-    const message = buildGeneratorSaveMessage({
-      schemaVersion: PW_GENERATOR_RESULT_SCHEMA,
-      requestId,
-      projectId: hostContext.projectId,
-      sourceTool: "encounter-table",
-      title: `${selectedTemplate.label ?? selectedTemplate.id} (${seed.trim() || "default"})`,
-      releaseId: pack.release.releaseId,
-      templateId: selectedTemplate.id,
-      templateLabel: selectedTemplate.label ?? selectedTemplate.id,
-      seed: seed.trim() || "default",
-      batchCount,
-      context: activeContext,
-      drops,
-    });
-    window.parent.postMessage(message, hostContext.hostOrigin);
   };
 
   const handleTemplateChange = (nextTemplateId: string) => {
@@ -280,7 +287,7 @@ export function App() {
               variant="primary"
               size="compact"
               icon={<BookmarkPlus size={14} />}
-              disabled={!pack || drops.length === 0 || savingToProject}
+              disabled={loading || !pack || drops.length === 0 || savingToProject}
               title={`Save current roll table into ${hostContext?.projectName || "active Parchment Worlds project"}`}
               onClick={handleSaveToProject}
             >
@@ -463,7 +470,7 @@ export function App() {
           {availableContextFilters.map((filter) => (
             <FormField
               key={filter.contextKey}
-              label={`${filter.label} Filter (Optional)`}
+              label={`${filter.label} Filter (${selectedTemplate?.requiredContext.includes(filter.contextKey) ? "Required for context" : "Optional"})`}
             >
               <Select
                 label={`${filter.label} Filter`}
@@ -472,7 +479,7 @@ export function App() {
                   setContextFilters((prev) => ({ ...prev, [filter.contextKey]: nextVal }))
                 }
                 options={[
-                  { value: "any", label: `Any compatible ${filter.label.toLowerCase()}` },
+                  { value: "any", label: `Unbound - any compatible ${filter.label.toLowerCase()}` },
                   ...filter.options.map((opt) => ({
                     value: opt.id,
                     label: opt.label ?? opt.id,
@@ -547,6 +554,14 @@ export function App() {
                 </div>
               </div>
 
+              <Status tone="info">Draft suggestions only. These results do not validate or modify canonical world state.</Status>
+              {!!drops[0]?.missingRequiredContext?.length && (
+                <details className="meta-strip">
+                  <summary>Missing required context ({drops[0].missingRequiredContext.length})</summary>
+                  <p>Unbound selections can be used as draft fragments. These inputs must be resolved by the consuming model before applying a result.</p>
+                  <ul>{drops[0].missingRequiredContext.map((key) => <li key={key}>{key}</li>)}</ul>
+                </details>
+              )}
               <div className="drop-grid">
                 {drops.map((drop) => (
                   <Panel key={`${drop.seed}-${drop.dropIndex}`} className="drop-card">

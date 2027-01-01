@@ -110,3 +110,27 @@ describe("Encounter Table Core Engine", () => {
     expect(drop.slots.some((s) => s.relationshipApplied?.endsWith(`-> ${chosenId}`) && s.selected.length > 0)).toBe(true);
   });
 });
+
+it("sweeps each shipped template under generation contract v2", () => {
+  const pack = validateLootDataPack(starterPackRaw);
+  let pluralSelections = 0;
+  let pluralSlots = 0;
+  for (const template of pack.templates) {
+    pluralSlots += template.slots.filter((s) => s.selection?.mode === "choose-one-or-more").length;
+    const batch = generateBatch(pack, template.id, { seed: "contract-2" }, 12);
+    expect(batch).toEqual(generateBatch(pack, template.id, { seed: "contract-2" }, 12));
+    for (const result of batch) {
+      expect(result.engineVersion).toBe("table-engine/2");
+      expect(result.missingRequiredContext).toEqual(template.requiredContext.filter((key) => key !== "seed"));
+      for (const slot of result.slots) {
+        expect(new Set(slot.selected.map((c) => c.id)).size).toBe(slot.selected.length);
+        if (slot.status === "selected") {
+          expect(slot.selected.length).toBeGreaterThanOrEqual(slot.minimumCount!);
+          expect(slot.selected.length).toBeLessThanOrEqual(slot.maximumCount!);
+        }
+        if (slot.selected.length > 1) pluralSelections++;
+      }
+    }
+  }
+  if (pluralSlots > 0) expect(pluralSelections).toBeGreaterThan(0);
+});
