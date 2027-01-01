@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
   Dialog,
@@ -12,11 +12,15 @@ import {
   Tag,
   Textarea,
 } from "@tws-ui/core/react";
-import { Database, Dices, Download, RefreshCw, Upload } from "lucide-react";
+import { BookmarkPlus, Database, Dices, Download, RefreshCw, Upload } from "lucide-react";
 import {
   BundledStarterDataProvider,
   CustomJsonDataProvider,
+  PW_GENERATOR_RESULT_SCHEMA,
   ReadOnlyApiDataProvider,
+  buildGeneratorSaveMessage,
+  detectGeneratorHostContext,
+  parseGeneratorSaveAckMessage,
   exportDropsAsCsv,
   exportDropsAsJson,
   exportDropsAsMarkdownTable,
@@ -80,10 +84,17 @@ export function App() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
 
-  const [templateId, setTemplateId] = useState("");
-  const [contextFilters, setContextFilters] = useState<Record<string, string>>({});
-  const [seed, setSeed] = useState("encounter-table-01");
-  const [batchCount, setBatchCount] = useState(6);
+  const hostContext = useMemo(() => detectGeneratorHostContext(window.location.search), []);
+  const canSaveToHost = Boolean(hostContext?.projectId && window.parent && window.parent !== window);
+  const pendingSaveRequestId = useRef<string | null>(null);
+  const [savingToProject, setSavingToProject] = useState(false);
+  const [hostSaveStatus, setHostSaveStatus] = useState<{ tone: "success" | "warning" | "danger"; text: string } | null>(null);
+  const restoredRef = useRef(false);
+
+  const [templateId, setTemplateId] = useState(() => hostContext?.initialTemplateId ?? "");
+  const [contextFilters, setContextFilters] = useState<Record<string, string>>(() => hostContext?.initialContext ?? {});
+  const [seed, setSeed] = useState(() => hostContext?.initialSeed || "encounter-table-01");
+  const [batchCount, setBatchCount] = useState(() => hostContext?.initialBatchCount ?? 6);
 
   const [sourceModalOpen, setSourceModalOpen] = useState(false);
   const [sourceTab, setSourceTab] = useState<"starter" | "custom" | "api">("starter");
@@ -103,7 +114,12 @@ export function App() {
         setTemplateId((prev) =>
           loaded.templates.some((t) => t.id === prev) ? prev : loaded.templates[0]?.id ?? ""
         );
-        setContextFilters({});
+        if (!restoredRef.current && hostContext && Object.keys(hostContext.initialContext).length > 0) {
+          restoredRef.current = true;
+          setContextFilters(hostContext.initialContext);
+        } else {
+          setContextFilters({});
+        }
       })
       .catch((err: unknown) => {
         if (!active) return;
@@ -150,6 +166,56 @@ export function App() {
       return [];
     }
   }, [pack, templateId, seed, availableContextFilters, contextFilters, batchCount]);
+
+  useEffect(() => {
+    if (!canSaveToHost || !hostContext) return undefined;
+    const onMessage = (event: MessageEvent) => {
+      if (event.origin !== hostContext.hostOrigin) return;
+      const ack = parseGeneratorSaveAckMessage(event.data);
+      if (!ack || ack.payload.requestId !== pendingSaveRequestId.current) return;
+      pendingSaveRequestId.current = null;
+      setSavingToProject(false);
+      if (ack.payload.ok) {
+        const syncNote = ack.payload.syncStatus === "synced" ? " · synced" : "";
+        setHostSaveStatus({
+          tone: ack.payload.syncStatus === "conflict-needs-review" ? "warning" : "success",
+          text: `Saved to ${hostContext.projectName || "Project"} (rev ${ack.payload.revision ?? 1}${syncNote})`,
+        });
+      } else {
+        setHostSaveStatus({ tone: "danger", text: ack.payload.error || "Could not save to project." });
+      }
+    };
+    window.addEventListener("message", onMessage);
+    return () => window.removeEventListener("message", onMessage);
+  }, [canSaveToHost, hostContext]);
+
+  const handleSaveToProject = () => {
+    if (!canSaveToHost || !hostContext?.projectId || !pack || !selectedTemplate || drops.length === 0) return;
+    const requestId = `save-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+    pendingSaveRequestId.current = requestId;
+    setSavingToProject(true);
+    setHostSaveStatus(null);
+    const activeContext: Record<string, string> = {};
+    for (const f of availableContextFilters) {
+      const chosen = contextFilters[f.contextKey];
+      if (chosen && chosen !== "any") activeContext[f.contextKey] = chosen;
+    }
+    const message = buildGeneratorSaveMessage({
+      schemaVersion: PW_GENERATOR_RESULT_SCHEMA,
+      requestId,
+      projectId: hostContext.projectId,
+      sourceTool: "encounter-table",
+      title: `${selectedTemplate.label ?? selectedTemplate.id} (${seed.trim() || "default"})`,
+      releaseId: pack.release.releaseId,
+      templateId: selectedTemplate.id,
+      templateLabel: selectedTemplate.label ?? selectedTemplate.id,
+      seed: seed.trim() || "default",
+      batchCount,
+      context: activeContext,
+      drops,
+    });
+    window.parent.postMessage(message, hostContext.hostOrigin);
+  };
 
   const handleTemplateChange = (nextTemplateId: string) => {
     setTemplateId(nextTemplateId);
@@ -208,6 +274,20 @@ export function App() {
         </div>
 
         <div className="pill-bar">
+          {canSaveToHost && (
+            <Button
+              type="button"
+              variant="primary"
+              size="compact"
+              icon={<BookmarkPlus size={14} />}
+              disabled={!pack || drops.length === 0 || savingToProject}
+              title={`Save current roll table into ${hostContext?.projectName || "active Parchment Worlds project"}`}
+              onClick={handleSaveToProject}
+            >
+              {savingToProject ? "Saving…" : "Save to Project"}
+            </Button>
+          )}
+          {hostSaveStatus && <Status tone={hostSaveStatus.tone}>{hostSaveStatus.text}</Status>}
           <Dialog
             open={sourceModalOpen}
             onOpenChange={(open) => {
