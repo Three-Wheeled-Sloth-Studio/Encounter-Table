@@ -20,7 +20,8 @@
     "lucide-react": "^0.561.0",
     "react": "^19.2.3",
     "react-dom": "^19.2.3",
-    "@tws-ui/core": "git+https://github.com/Three-Wheeled-Sloth-Studio/TWS-UI.git#9750dd5490daade0bcb833c3ca6119f8060845e8"
+    "@tws-ui/core": "git+https://github.com/Three-Wheeled-Sloth-Studio/TWS-UI.git#9750dd5490daade0bcb833c3ca6119f8060845e8",
+    "@tws/table-engine": "git+https://github.com/Three-Wheeled-Sloth-Studio/Table-Engine.git#0ec269132fc8b48c386b131ff385f6a814015e86"
   },
   "devDependencies": {
     "@types/node": "^24.10.4",

@@ -25,7 +25,7 @@ import {
   type GeneratedDrop,
   type LootDataPack,
   type LootDataProvider,
-} from "../../packages/core/index.js";
+} from "@tws/table-engine";
 
 declare global {
   interface Window {
@@ -66,7 +66,7 @@ function detectInitialProvider(): LootDataProvider {
   if (apiUrl) {
     return new ReadOnlyApiDataProvider(apiUrl);
   }
-  return new BundledStarterDataProvider();
+  return new BundledStarterDataProvider("./data/studio-starter-pack.json", "Studio Starter Pack (encounter-proactive-foundation-001)");
 }
 
 const ROLL_SIZE_OPTIONS = [1, 4, 6, 8, 10, 12, 20].map((n) => ({
@@ -254,7 +254,7 @@ export function App() {
                     type="button"
                     variant="primary"
                     onClick={() => {
-                      setProvider(new BundledStarterDataProvider());
+                      setProvider(new BundledStarterDataProvider("./data/studio-starter-pack.json", "Studio Starter Pack (encounter-proactive-foundation-001)"));
                       setSourceModalOpen(false);
                     }}
                   >
