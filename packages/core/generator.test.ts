@@ -1,0 +1,96 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { describe, expect, it } from "vitest";
+import {
+  CustomJsonDataProvider,
+  exportDropsAsCsv,
+  exportDropsAsJson,
+  exportDropsAsMarkdownTable,
+  generateBatch,
+  generateDrop,
+  validateLootDataPack,
+} from "./index.js";
+
+const starterPackRaw = JSON.parse(
+  readFileSync(resolve(process.cwd(), "public/data/studio-starter-pack.json"), "utf-8")
+);
+
+describe("Encounter Table Core Engine", () => {
+  it("validates the bundled studio-original starter pack cleanly", () => {
+    const pack = validateLootDataPack(starterPackRaw);
+    expect(pack.release.releaseId).toBe("encounter-proactive-foundation-001");
+    expect(pack.concepts.length).toBe(612);
+    expect(pack.relationships.length).toBe(556);
+    expect(pack.templates.length).toBe(34);
+  });
+
+  it("produces 100% deterministic results across every bundled template", () => {
+    const pack = validateLootDataPack(starterPackRaw);
+    for (const tpl of pack.templates) {
+      const a = generateBatch(pack, tpl.id, { seed: "encounter-table-01" }, 4);
+      const b = generateBatch(pack, tpl.id, { seed: "encounter-table-01" }, 4);
+      expect(a).toEqual(b);
+      expect(a.length).toBe(4);
+    }
+  });
+
+  it("loads custom user JSON packs and respects optional custom weights", async () => {
+    const customPack = {
+      schemaVersion: "pw-loot-data-pack/1",
+      release: {
+        releaseId: "user-homebrew-001",
+        destinationId: "procedural-encounter-loot-gen",
+        attribution: "User homebrew test pack",
+      },
+      concepts: [
+        { id: "entry.alpha", kind: "entry", label: "Alpha Entry", category: "custom", description: "Primary test concept.", properties: {} },
+        { id: "entry.beta", kind: "entry", label: "Beta Entry", category: "custom", description: "Secondary test concept.", properties: {} },
+      ],
+      relationships: [],
+      templates: [
+        {
+          id: "custom.sample-table",
+          label: "Sample Custom Table",
+          requiredContext: ["seed"],
+          slots: [
+            {
+              name: "pick",
+              selector: { kind: "entry" },
+              selection: {
+                mode: "choose-one",
+                weighting: "custom",
+                weights: { "entry.alpha": 100000, "entry.beta": 0 },
+              },
+            },
+          ],
+          output: "draft-suggestion",
+          note: "Weighted homebrew test.",
+        },
+      ],
+    };
+
+    const provider = new CustomJsonDataProvider(JSON.stringify(customPack), "Homebrew Pack");
+    const pack = await provider.loadPack();
+    const drop = generateDrop(pack, "custom.sample-table", { seed: "weighted-test" });
+    expect(drop.slots[0]?.selected[0]?.id).toBe("entry.alpha");
+    expect(drop.slots[0]?.weightingApplied).toBe("custom-weights");
+  });
+
+  it("rejects leaked private/raw research fields fail-closed", () => {
+    const bad = structuredClone(starterPackRaw);
+    bad.concepts[0].sourceLines = [{ page: 1, text: "raw" }];
+    expect(() => validateLootDataPack(bad)).toThrow(/forbidden private\/raw field/i);
+  });
+
+  it("exports generated roll tables cleanly to JSON, Markdown, and CSV", () => {
+    const pack = validateLootDataPack(starterPackRaw);
+    const firstTpl = pack.templates[0]!;
+    const drops = generateBatch(pack, firstTpl.id, { seed: "export-7" }, 4);
+    const jsonOut = JSON.parse(exportDropsAsJson(drops));
+    expect(jsonOut.count).toBe(4);
+    const mdOut = exportDropsAsMarkdownTable(drops);
+    expect(mdOut).toContain(`# ${firstTpl.label ?? firstTpl.id} (d4)`);
+    const csvOut = exportDropsAsCsv(drops);
+    expect(csvOut.split("\n")[0]).toContain("roll,seed,template_id,");
+  });
+});
