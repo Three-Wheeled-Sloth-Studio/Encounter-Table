@@ -40,6 +40,7 @@ import {
   type GeneratedSceneBundle,
   type GeneratorRerollElementResponse,
   type GeneratorResponse,
+  type SceneActorRef,
   type ViewMode,
 } from "./sceneApiTypes.js";
 import {
@@ -52,6 +53,7 @@ import {
 import { LoadingTracker, type LoadingStep } from "./LoadingTracker.js";
 import { SceneResultCard } from "./SceneResultCard.js";
 import { ElementDetailView } from "./ElementDetailView.js";
+import { ActorDrillThroughView, type DrillTab } from "./ActorDrillThroughView.js";
 import { SearchableMultiSelect } from "./SearchableDropdown.js";
 import { LegacyPackWorkspace } from "./LegacyPackWorkspace.js";
 
@@ -122,6 +124,7 @@ export function App() {
   const [viewMode, setViewMode] = useState<ViewMode>("gm");
   const [copiedSeed, setCopiedSeed] = useState(false);
   const [selectedRef, setSelectedRef] = useState<{ bundleIndex: number; elementIndex: number } | null>(null);
+  const [selectedActor, setSelectedActor] = useState<{ bundleTitle: string; actor: SceneActorRef; tab: DrillTab } | null>(null);
   const [rerollingKey, setRerollingKey] = useState<string | null>(null);
 
   const [form, setForm] = useState<EncounterForm>(() => ({
@@ -170,6 +173,7 @@ export function App() {
       setApiError(null);
       setHostSaveStatus(null);
       setSelectedRef(null);
+      setSelectedActor(null);
       try {
         const body: Record<string, unknown> = {
           mode: nextForm.mode,
@@ -784,7 +788,17 @@ export function App() {
               />
             )}
 
-            {!optionsLoading && response && selectedDetail ? (
+            {!optionsLoading && response && selectedActor ? (
+              <ActorDrillThroughView
+                apiUrl={apiUrl}
+                bundleTitle={selectedActor.bundleTitle}
+                actor={selectedActor.actor}
+                context={response.resolvedContext}
+                initialTab={selectedActor.tab}
+                viewMode={viewMode}
+                onBack={() => setSelectedActor(null)}
+              />
+            ) : !optionsLoading && response && selectedDetail ? (
               <ElementDetailView
                 bundleTitle={selectedDetail.bundle.title}
                 bundleSubtitle={selectedDetail.bundle.subtitle}
@@ -817,6 +831,7 @@ export function App() {
                       rerollingKey={rerollingKey}
                       onSelectElement={(bundleIndex, elementIndex) => setSelectedRef({ bundleIndex, elementIndex })}
                       onRerollElement={(bundleIndex, elementIndex) => void handleRerollElement(bundleIndex, elementIndex)}
+                      onOpenActor={(_bundleIndex, actor, tab) => setSelectedActor({ bundleTitle: bundle.title, actor, tab })}
                       onDownloadBundle={handleDownloadBundle}
                       onSaveBundle={(b) => void saveApiResponse(sliceSingleSceneResponse(response, b))}
                     />

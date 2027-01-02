@@ -969,3 +969,8 @@ body {
 }
 
 .element-slot-prefix { color: var(--tws-color-text-muted); font-size: 0.8rem; font-weight: 600; flex-shrink: 0; }
+
+.actor-drill-bar { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 6px; border-top: 1px solid var(--tws-color-surface-inset); }
+.actor-drill-chip { display: inline-flex; align-items: center; gap: 3px; padding: 2px 6px 2px 9px; border-radius: 999px; border: 1px solid var(--tws-color-border-normal); background: var(--tws-color-surface-inset); font-size: 0.78rem; font-weight: 600; }
+.actor-drill-name { margin-right: 2px; }
+

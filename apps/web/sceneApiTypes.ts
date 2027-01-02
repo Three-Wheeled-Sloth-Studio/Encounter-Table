@@ -25,11 +25,83 @@ export interface GeneratorElement {
   anomalyReason?: string;
 }
 
+export interface SceneActorRef {
+  kind: "creature" | "npc";
+  id: string;
+  label: string;
+  count?: number;
+  canCarryEquipment: boolean;
+  entityId?: string;
+  taxonomyGroup?: string;
+  ancestryLabel?: string;
+  occupationLabel?: string;
+  roleKit?: string;
+  disposition?: string;
+  socialTier?: string;
+  wealthTier?: string;
+}
+
+export interface StatBlockResponse {
+  schemaVersion: "pw-stat-block/1";
+  subjectKind: "creature" | "npc";
+  id: string;
+  name: string;
+  subtitle: string;
+  rulesetId: string;
+  rulesetLabel: string;
+  canCarryEquipment: boolean;
+  metrics: Array<{ label: string; value: string }>;
+  traits: Array<{ label: string; detail: string }>;
+  tactics: string;
+  habitats?: string[];
+  harvestParts?: string[];
+  lairFeatures?: string[];
+  equipmentRequest?: {
+    entityId?: string;
+    roleOrClass?: string;
+    wealthTier?: string;
+    effectiveLevel: number;
+    ruleset: string;
+  };
+}
+
+export interface DrillLootItem {
+  itemId: string;
+  slot: string;
+  quantity: number;
+  identifiedName: string;
+  unidentifiedName: string;
+  quality: string;
+  rarityLabel: string;
+  estimatedValueUnits: number;
+  estimatedValueFormatted?: string;
+  enchantment?: { label: string; effect: string; unidentifiedCue: string };
+}
+
+export interface DrillLootResponse {
+  seed: string;
+  results: Array<{
+    summary: string;
+    items: DrillLootItem[];
+    harvests: Array<{ partId: string; label: string; suggestedUse: string; estimatedValueFormatted?: string; estimatedValueUnits: number }>;
+    currency: { valueUnits: number; formatted: string };
+  }>;
+}
+
+export function deriveApiOrigin(generatorApiUrl: string): string {
+  try {
+    return new URL(generatorApiUrl).origin;
+  } catch {
+    return DEFAULT_HOSTED_API_BASE;
+  }
+}
+
 export interface GeneratedSceneBundle {
   index: number;
   title: string;
   subtitle: string;
   elements: GeneratorElement[];
+  actors?: SceneActorRef[];
   anomalies: Array<{ kind: string; reason: string }>;
 }
 

@@ -1,17 +1,20 @@
 import { useState } from "react";
 import { Menu, Panel, Tooltip } from "@tws-ui/core/react";
 import {
+  Backpack,
   BookmarkPlus,
   Check,
   Copy,
   Download,
   Info,
   RefreshCw,
+  Shield,
   Sparkles,
 } from "lucide-react";
 import type {
   GeneratedSceneBundle,
   GeneratorElement,
+  SceneActorRef,
   ViewMode,
 } from "./sceneApiTypes.js";
 import { exportSceneBundleAsPlainText } from "./sceneExporters.js";
@@ -25,6 +28,7 @@ interface SceneResultCardProps {
   rerollingKey: string | null;
   onSelectElement: (bundleIndex: number, elementIndex: number) => void;
   onRerollElement: (bundleIndex: number, elementIndex: number) => void;
+  onOpenActor?: (bundleIndex: number, actor: SceneActorRef, tab: "stats" | "equipment") => void;
   onDownloadBundle: (bundle: GeneratedSceneBundle, format: "md" | "csv" | "json") => void;
   onSaveBundle: (bundle: GeneratedSceneBundle) => void;
 }
@@ -45,6 +49,7 @@ export function SceneResultCard({
   rerollingKey,
   onSelectElement,
   onRerollElement,
+  onOpenActor,
   onDownloadBundle,
   onSaveBundle,
 }: SceneResultCardProps) {
@@ -172,6 +177,37 @@ export function SceneResultCard({
           );
         })}
       </ul>
+
+      {onOpenActor && bundle.actors && bundle.actors.length > 0 && (
+        <div className="actor-drill-bar">
+          {bundle.actors.map((actor) => (
+            <div key={actor.id} className="actor-drill-chip">
+              <span className="actor-drill-name">
+                {actor.count && actor.count > 1 ? `${actor.count}× ` : ""}
+                {actor.label}
+              </span>
+              <button
+                type="button"
+                className="row-icon-btn"
+                aria-label={`View stat block for ${actor.label}`}
+                title={`Stat block: ${actor.label}`}
+                onClick={() => onOpenActor(bundle.index, actor, "stats")}
+              >
+                <Shield size={13} />
+              </button>
+              <button
+                type="button"
+                className="row-icon-btn"
+                aria-label={`View ${actor.canCarryEquipment ? "carried equipment" : "harvest & drops"} for ${actor.label}`}
+                title={actor.canCarryEquipment ? `Carried equipment: ${actor.label}` : `Harvest & drops: ${actor.label}`}
+                onClick={() => onOpenActor(bundle.index, actor, "equipment")}
+              >
+                <Backpack size={13} />
+              </button>
+            </div>
+          ))}
+        </div>
+      )}
     </Panel>
   );
 }
