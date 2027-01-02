@@ -1,10 +1,12 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Button,
+  Checkbox,
   Dialog,
   FormField,
   IconButton,
   Input,
+  Menu,
   Panel,
   SegmentedControl,
   Select,
@@ -12,7 +14,7 @@ import {
   Tag,
   Textarea,
 } from "@tws-ui/core/react";
-import { BookmarkPlus, Database, Dices, Download, RefreshCw, Upload } from "lucide-react";
+import { BookmarkPlus, Copy, Database, Dices, Download, RefreshCw, Upload } from "lucide-react";
 import {
   BundledStarterDataProvider,
   CustomJsonDataProvider,
@@ -20,36 +22,72 @@ import {
   ReadOnlyApiDataProvider,
   buildGeneratorSaveMessage,
   detectGeneratorHostContext,
-  describeReplay,
-  parseGeneratorSaveAckMessage,
   exportDropsAsCsv,
   exportDropsAsJson,
   exportDropsAsMarkdownTable,
-  generateBatch,
-  listTemplateContextFilters,
+  parseGeneratorSaveAckMessage,
   type GeneratedDrop,
   type LootDataPack,
   type LootDataProvider,
+  type describeReplay,
 } from "@tws/table-engine";
+import {
+  DEFAULT_CAMPAIGN_TAGS,
+  humanizeOption,
+  matchRulesetFromProject,
+  parseHostProjectTraits,
+  resolveGeneratorApiUrl,
+  type GeneratedSceneBundle,
+  type GeneratorRerollElementResponse,
+  type GeneratorResponse,
+  type ViewMode,
+} from "./sceneApiTypes.js";
+import {
+  buildSceneApiSaveMessage,
+  exportScenesAsCsv,
+  exportScenesAsJson,
+  exportScenesAsMarkdown,
+  sliceSingleSceneResponse,
+} from "./sceneExporters.js";
+import { LoadingTracker, type LoadingStep } from "./LoadingTracker.js";
+import { SceneResultCard } from "./SceneResultCard.js";
+import { ElementDetailView } from "./ElementDetailView.js";
+import { SearchableMultiSelect } from "./SearchableDropdown.js";
+import { LegacyPackWorkspace } from "./LegacyPackWorkspace.js";
 
 declare global {
   interface Window {
-    __ENCOUNTER_TABLE_HOST_CONFIG__?: {
-      apiUrl?: string;
-      label?: string;
-    };
-    __PW_GENERATOR_HOST_CONFIG__?: {
-      apiUrl?: string;
-      label?: string;
-    };
+    __ENCOUNTER_TABLE_HOST_CONFIG__?: { apiUrl?: string; generatorApiUrl?: string; label?: string };
+    __PW_GENERATOR_HOST_CONFIG__?: { apiUrl?: string; generatorApiUrl?: string; label?: string };
   }
 }
 
-function randomSeed(): string {
-  const bytes = new Uint32Array(1);
-  crypto.getRandomValues(bytes);
-  return `table-${(bytes[0]! % 900000 + 100000).toString(10)}`;
+interface EncounterOptions {
+  modes: Array<{ id: string; label: string }>;
+  habitats: Array<{ id: string; label: string }>;
+  threatScales: string[];
+  arcProgressions: string[];
+  creatures: Array<{ id: string; label: string; taxonomyGroup: string }>;
+  rulesets: Array<{ id: string; label: string }>;
+  suggestedTags?: string[];
 }
+
+interface EncounterForm {
+  mode: string;
+  count: number;
+  habitatId: string;
+  creatureIds: string[];
+  threatScale: string;
+  arcProgression: string;
+  partyLevel: string;
+  partySize: string;
+  ruleset: string;
+  campaignTags: string[];
+  allowAnomalies: boolean;
+  replaySeed: string;
+}
+
+const COUNT_OPTIONS = [1, 3, 4, 6, 8, 10, 12].map((n) => ({ value: String(n), label: String(n) }));
 
 function triggerDownload(filename: string, content: string, mime: string) {
   const blob = new Blob([content], { type: mime });
@@ -61,113 +99,148 @@ function triggerDownload(filename: string, content: string, mime: string) {
   URL.revokeObjectURL(url);
 }
 
-function detectInitialProvider(): LootDataProvider {
-  const hostCfg = window.__ENCOUNTER_TABLE_HOST_CONFIG__ ?? window.__PW_GENERATOR_HOST_CONFIG__;
-  if (hostCfg?.apiUrl) {
-    return new ReadOnlyApiDataProvider(hostCfg.apiUrl, hostCfg.label ?? "Parchment Worlds Read-Only Projection");
-  }
-  const params = new URLSearchParams(window.location.search);
-  const apiUrl = params.get("apiUrl");
-  if (apiUrl) {
-    return new ReadOnlyApiDataProvider(apiUrl);
-  }
-  return new BundledStarterDataProvider("./data/studio-starter-pack.json", "Studio Starter Pack (encounter-proactive-foundation-001)");
-}
-
-const ROLL_SIZE_OPTIONS = [1, 4, 6, 8, 10, 12, 20].map((n) => ({
-  value: String(n),
-  label: n === 1 ? "Single Result (1)" : `Roll Table (d${n})`,
-}));
-
 export function App() {
-  const [provider, setProvider] = useState<LootDataProvider>(() => detectInitialProvider());
-  const [pack, setPack] = useState<LootDataPack | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
-
   const hostContext = useMemo(() => detectGeneratorHostContext(window.location.search), []);
+  const projectTraits = useMemo(() => parseHostProjectTraits(window.location.search), []);
+  const hostCfg = window.__ENCOUNTER_TABLE_HOST_CONFIG__ ?? window.__PW_GENERATOR_HOST_CONFIG__;
+  const initialApiUrl = useMemo(
+    () => resolveGeneratorApiUrl(window.location.search, "/api/encounters", hostCfg),
+    [hostCfg],
+  );
+
+  const [sourceMode, setSourceMode] = useState<"api" | "legacy">("api");
+  const [apiUrl, setApiUrl] = useState(initialApiUrl);
+  const [legacyProvider, setLegacyProvider] = useState<LootDataProvider>(
+    () => new BundledStarterDataProvider("./data/studio-starter-pack.json", "Offline Starter Pack"),
+  );
+
+  const [options, setOptions] = useState<EncounterOptions | null>(null);
+  const [optionsLoading, setOptionsLoading] = useState(true);
+  const [apiError, setApiError] = useState<string | null>(null);
+  const [generating, setGenerating] = useState(false);
+  const [response, setResponse] = useState<GeneratorResponse | null>(null);
+  const [viewMode, setViewMode] = useState<ViewMode>("gm");
+  const [copiedSeed, setCopiedSeed] = useState(false);
+  const [selectedRef, setSelectedRef] = useState<{ bundleIndex: number; elementIndex: number } | null>(null);
+  const [rerollingKey, setRerollingKey] = useState<string | null>(null);
+
+  const [form, setForm] = useState<EncounterForm>(() => ({
+    mode: "combat_encounter",
+    count: 1,
+    habitatId: "auto",
+    creatureIds: [],
+    threatScale: "auto",
+    arcProgression: "auto",
+    partyLevel: "",
+    partySize: "",
+    ruleset: "system-agnostic",
+    campaignTags: [...new Set([...projectTraits.genres, ...projectTraits.attributes])],
+    allowAnomalies: true,
+    replaySeed: hostContext?.initialSeed ?? "",
+  }));
+
+  const [legacyState, setLegacyState] = useState<{
+    pack: LootDataPack | null;
+    templateId: string;
+    templateLabel: string;
+    seed: string;
+    batchCount: number;
+    drops: GeneratedDrop[];
+    loading: boolean;
+    getReplay: () => ReturnType<typeof describeReplay>;
+  } | null>(null);
+
   const canSaveToHost = Boolean(hostContext?.projectId && window.parent && window.parent !== window);
   const pendingSaveRequestId = useRef<string | null>(null);
   const [savingToProject, setSavingToProject] = useState(false);
   const [hostSaveStatus, setHostSaveStatus] = useState<{ tone: "success" | "warning" | "danger"; text: string } | null>(null);
-  const restoredRef = useRef(false);
-
-  const [templateId, setTemplateId] = useState(() => hostContext?.initialTemplateId ?? "");
-  const [contextFilters, setContextFilters] = useState<Record<string, string>>(() => hostContext?.initialContext ?? {});
-  const [seed, setSeed] = useState(() => hostContext?.initialSeed || "encounter-table-01");
-  const [batchCount, setBatchCount] = useState(() => hostContext?.initialBatchCount ?? 6);
 
   const [sourceModalOpen, setSourceModalOpen] = useState(false);
-  const [sourceTab, setSourceTab] = useState<"starter" | "custom" | "api">("starter");
+  const [sourceTab, setSourceTab] = useState<"api" | "custom" | "starter">("api");
+  const [apiInput, setApiInput] = useState(initialApiUrl);
   const [customJsonText, setCustomJsonText] = useState("");
-  const [apiUrlInput, setApiUrlInput] = useState(() => new URLSearchParams(window.location.search).get("apiUrl") ?? "");
+  const [packApiInput, setPackApiInput] = useState("");
   const [sourceError, setSourceError] = useState<string | null>(null);
+  const initialAutoRollDone = useRef(false);
+
+  const runGenerate = useCallback(
+    async (nextForm: EncounterForm, urlOverride?: string, forceFresh = false) => {
+      const endpoint = `${(urlOverride ?? apiUrl).replace(/\/+$/, "")}/generate`;
+      setGenerating(true);
+      setApiError(null);
+      setHostSaveStatus(null);
+      setSelectedRef(null);
+      try {
+        const body: Record<string, unknown> = {
+          mode: nextForm.mode,
+          count: nextForm.count,
+          ruleset: nextForm.ruleset,
+          allowAnomalies: nextForm.allowAnomalies,
+        };
+        if (!forceFresh && nextForm.replaySeed.trim()) body.seed = nextForm.replaySeed.trim();
+        if (nextForm.habitatId !== "auto") body.habitatId = nextForm.habitatId;
+        if (nextForm.creatureIds.length > 0) body.creatureIds = nextForm.creatureIds;
+        if (nextForm.threatScale !== "auto") body.threatScale = nextForm.threatScale;
+        if (nextForm.arcProgression !== "auto") body.arcProgression = nextForm.arcProgression;
+        const lv = Number.parseInt(nextForm.partyLevel, 10);
+        const sz = Number.parseInt(nextForm.partySize, 10);
+        if (Number.isFinite(lv) || Number.isFinite(sz)) {
+          body.party = {
+            ...(Number.isFinite(lv) ? { averageLevel: lv } : {}),
+            ...(Number.isFinite(sz) ? { size: sz } : {}),
+          };
+        }
+        if (projectTraits.genres.length > 0 || nextForm.campaignTags.length > 0) {
+          body.campaign = {
+            ...(projectTraits.genres.length > 0 ? { genres: projectTraits.genres } : {}),
+            ...(nextForm.campaignTags.length > 0 ? { traits: nextForm.campaignTags } : {}),
+          };
+        }
+        const res = await fetch(endpoint, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify(body),
+        });
+        if (!res.ok) throw new Error(`Encounter API returned ${res.status}`);
+        setResponse((await res.json()) as GeneratorResponse);
+      } catch (caught: unknown) {
+        setApiError(caught instanceof Error ? caught.message : "Could not reach Encounter API.");
+      } finally {
+        setGenerating(false);
+      }
+    },
+    [apiUrl, projectTraits.genres],
+  );
 
   useEffect(() => {
+    if (sourceMode !== "api") return undefined;
     let active = true;
-    setLoading(true);
-    setPack(null);
-    setError(null);
-    provider
-      .loadPack()
+    setOptionsLoading(true);
+    setApiError(null);
+    void fetch(`${apiUrl.replace(/\/+$/, "")}/options`, { headers: { Accept: "application/json" } })
+      .then(async (res) => {
+        if (!res.ok) throw new Error(`Encounter API returned ${res.status}`);
+        return (await res.json()) as EncounterOptions;
+      })
       .then((loaded) => {
         if (!active) return;
-        setPack(loaded);
-        setTemplateId((prev) =>
-          loaded.templates.some((t) => t.id === prev) ? prev : loaded.templates[0]?.id ?? ""
-        );
-        if (!restoredRef.current && hostContext && Object.keys(hostContext.initialContext).length > 0) {
-          restoredRef.current = true;
-          setContextFilters(hostContext.initialContext);
-        } else {
-          setContextFilters({});
+        setOptions(loaded);
+        const matchedRuleset = matchRulesetFromProject(projectTraits.rulesSystems, loaded.rulesets);
+        const nextForm = { ...form, ruleset: matchedRuleset };
+        setForm(nextForm);
+        if (!initialAutoRollDone.current) {
+          initialAutoRollDone.current = true;
+          void runGenerate(nextForm, apiUrl, !nextForm.replaySeed.trim());
         }
       })
-      .catch((err: unknown) => {
-        if (!active) return;
-        setError(err instanceof Error ? err.message : String(err));
+      .catch((caught: unknown) => {
+        if (active) setApiError(caught instanceof Error ? caught.message : "Could not connect to Encounter API.");
       })
       .finally(() => {
-        if (active) setLoading(false);
+        if (active) setOptionsLoading(false);
       });
-    return () => {
-      active = false;
-    };
-  }, [provider]);
-
-  const selectedTemplate = useMemo(
-    () => pack?.templates.find((t) => t.id === templateId) ?? null,
-    [pack, templateId]
-  );
-
-  const availableContextFilters = useMemo(
-    () => (pack && templateId ? listTemplateContextFilters(pack, templateId) : []),
-    [pack, templateId]
-  );
-
-  const activeFilterCount = useMemo(
-    () =>
-      availableContextFilters.filter(
-        (f) => contextFilters[f.contextKey] && contextFilters[f.contextKey] !== "any"
-      ).length,
-    [availableContextFilters, contextFilters]
-  );
-
-  const drops: GeneratedDrop[] = useMemo(() => {
-    if (!pack || !templateId) return [];
-    const ctx: Record<string, string | undefined> = { seed: seed.trim() || "default" };
-    for (const f of availableContextFilters) {
-      const chosen = contextFilters[f.contextKey];
-      if (chosen && chosen !== "any") {
-        ctx[f.contextKey] = chosen;
-      }
-    }
-    try {
-      return generateBatch(pack, templateId, ctx as { seed: string; [key: string]: string | undefined }, batchCount);
-    } catch {
-      return [];
-    }
-  }, [pack, templateId, seed, availableContextFilters, contextFilters, batchCount]);
+    return () => { active = false; };
+  }, [apiUrl, sourceMode]);
 
   useEffect(() => {
     if (!canSaveToHost || !hostContext) return undefined;
@@ -191,419 +264,573 @@ export function App() {
     return () => window.removeEventListener("message", onMessage);
   }, [canSaveToHost, hostContext]);
 
-  const handleSaveToProject = async () => {
-    if (!canSaveToHost || !hostContext?.projectId || !pack || !selectedTemplate || drops.length === 0 || loading || savingToProject) return;
+  const activeModeLabel = useMemo(
+    () => options?.modes.find((m) => m.id === (response?.mode ?? form.mode))?.label ?? "Encounter Table",
+    [form.mode, options?.modes, response?.mode],
+  );
+
+  const saveApiResponse = useCallback(
+    async (target: GeneratorResponse) => {
+      if (!canSaveToHost || !hostContext?.projectId || savingToProject) return;
+      const requestId = `save-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
+      pendingSaveRequestId.current = requestId;
+      setSavingToProject(true);
+      setHostSaveStatus(null);
+      try {
+        const msg = await buildSceneApiSaveMessage("encounter-table", requestId, hostContext.projectId, activeModeLabel, target);
+        window.parent.postMessage(msg, hostContext.hostOrigin);
+      } catch (caught: unknown) {
+        pendingSaveRequestId.current = null;
+        setSavingToProject(false);
+        setHostSaveStatus({ tone: "danger", text: caught instanceof Error ? caught.message : "Could not save." });
+      }
+    },
+    [activeModeLabel, canSaveToHost, hostContext, savingToProject],
+  );
+
+  const handleSaveAll = async () => {
+    if (sourceMode === "api") {
+      if (response && response.results.length > 0 && !generating) await saveApiResponse(response);
+      return;
+    }
+    if (!canSaveToHost || !hostContext?.projectId || !legacyState?.pack || legacyState.drops.length === 0) return;
     const requestId = `save-${Date.now()}-${Math.random().toString(16).slice(2, 8)}`;
     pendingSaveRequestId.current = requestId;
     setSavingToProject(true);
-    setHostSaveStatus(null);
-    const activeContext = { ...drops[0]!.context };
+    const activeContext = { ...legacyState.drops[0]!.context };
     delete activeContext.seed;
     try {
-      const replay = await describeReplay(pack, provider.sourceKind);
-      const message = buildGeneratorSaveMessage({
-        schemaVersion: PW_GENERATOR_RESULT_SCHEMA,
-        requestId,
-        projectId: hostContext.projectId,
-        sourceTool: "encounter-table",
-        title: `${selectedTemplate.label ?? selectedTemplate.id} (${seed.trim() || "default"})`,
-        releaseId: pack.release.releaseId,
-        templateId: selectedTemplate.id,
-        templateLabel: selectedTemplate.label ?? selectedTemplate.id,
-        seed: seed.trim() || "default",
-        batchCount,
-        context: activeContext,
-        drops,
-        replay,
-      });
-      window.parent.postMessage(message, hostContext.hostOrigin);
-    } catch (caught) {
+      const replay = await legacyState.getReplay();
+      window.parent.postMessage(
+        buildGeneratorSaveMessage({
+          schemaVersion: PW_GENERATOR_RESULT_SCHEMA,
+          requestId,
+          projectId: hostContext.projectId,
+          sourceTool: "encounter-table",
+          title: `${legacyState.templateLabel} (${legacyState.seed})`,
+          releaseId: legacyState.pack.release.releaseId,
+          templateId: legacyState.templateId,
+          templateLabel: legacyState.templateLabel,
+          seed: legacyState.seed,
+          batchCount: legacyState.batchCount,
+          context: activeContext,
+          drops: legacyState.drops,
+          replay,
+        }),
+        hostContext.hostOrigin,
+      );
+    } catch {
       pendingSaveRequestId.current = null;
       setSavingToProject(false);
-      setHostSaveStatus({ tone: "danger", text: caught instanceof Error ? caught.message : "Could not fingerprint and save this result." });
     }
   };
 
-  const handleTemplateChange = (nextTemplateId: string) => {
-    setTemplateId(nextTemplateId);
-    setContextFilters({});
-  };
+  const handleRerollElement = useCallback(
+    async (bundleIndex: number, elementIndex: number) => {
+      if (!response || rerollingKey) return;
+      const bundle = response.results.find((b) => b.index === bundleIndex);
+      const target = bundle?.elements[elementIndex];
+      if (!bundle || !target) return;
+      setRerollingKey(`${bundleIndex}-${elementIndex}`);
+      try {
+        const res = await fetch(`${apiUrl.replace(/\/+$/, "")}/reroll-element`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json", Accept: "application/json" },
+          body: JSON.stringify({
+            slot: target.slot,
+            excludeId: target.id,
+            habitatId: response.resolvedContext.habitatId,
+          }),
+        });
+        if (!res.ok) throw new Error(`Could not swap element (${res.status})`);
+        const data = (await res.json()) as GeneratorRerollElementResponse;
+        setResponse((prev) =>
+          prev
+            ? {
+                ...prev,
+                results: prev.results.map((b) =>
+                  b.index !== bundleIndex
+                    ? b
+                    : { ...b, elements: b.elements.map((el, i) => (i === elementIndex ? data.element : el)) },
+                ),
+              }
+            : prev,
+        );
+      } catch (caught: unknown) {
+        setApiError(caught instanceof Error ? caught.message : "Could not swap element.");
+      } finally {
+        setRerollingKey(null);
+      }
+    },
+    [apiUrl, rerollingKey, response],
+  );
 
-  const handleLoadCustomJson = () => {
-    try {
-      setSourceError(null);
-      setProvider(new CustomJsonDataProvider(customJsonText, "Custom JSON Pack"));
-      setSourceModalOpen(false);
-    } catch (err) {
-      setSourceError(err instanceof Error ? err.message : String(err));
-    }
-  };
+  const handleDownloadBundle = useCallback(
+    (bundle: GeneratedSceneBundle, format: "md" | "csv" | "json") => {
+      if (!response) return;
+      const single = sliceSingleSceneResponse(response, bundle);
+      const slug = `encounter-${response.seed}-${bundle.index}`;
+      if (format === "md") triggerDownload(`${slug}.md`, exportScenesAsMarkdown(single, activeModeLabel, viewMode), "text/markdown");
+      else if (format === "csv") triggerDownload(`${slug}.csv`, exportScenesAsCsv(single, viewMode), "text/csv");
+      else triggerDownload(`${slug}.json`, exportScenesAsJson(single), "application/json");
+    },
+    [activeModeLabel, response, viewMode],
+  );
 
-  const handleFileUpload = async (file: File | null) => {
-    if (!file) return;
-    const text = await file.text();
-    setCustomJsonText(text);
-    setSourceError(null);
-    setProvider(new CustomJsonDataProvider(text, `Custom File (${file.name})`));
-    setSourceModalOpen(false);
-  };
+  const hasResults = sourceMode === "api" ? Boolean(response?.results.length) : Boolean(legacyState?.drops.length);
 
-  const handleLoadApi = () => {
-    try {
-      setSourceError(null);
-      setProvider(new ReadOnlyApiDataProvider(apiUrlInput));
-      setSourceModalOpen(false);
-    } catch (err) {
-      setSourceError(err instanceof Error ? err.message : String(err));
-    }
-  };
+  const exportMenuItems = useMemo(
+    () => [
+      {
+        id: "md",
+        label: "Export Markdown (.md)",
+        disabled: !hasResults,
+        onSelect: () => {
+          if (sourceMode === "api" && response) triggerDownload(`encounter-${response.seed}.md`, exportScenesAsMarkdown(response, activeModeLabel, viewMode), "text/markdown");
+          else if (legacyState) triggerDownload(`encounter-${legacyState.seed}.md`, exportDropsAsMarkdownTable(legacyState.drops), "text/markdown");
+        },
+      },
+      {
+        id: "csv",
+        label: "Export CSV (.csv)",
+        disabled: !hasResults,
+        onSelect: () => {
+          if (sourceMode === "api" && response) triggerDownload(`encounter-${response.seed}.csv`, exportScenesAsCsv(response, viewMode), "text/csv");
+          else if (legacyState) triggerDownload(`encounter-${legacyState.seed}.csv`, exportDropsAsCsv(legacyState.drops), "text/csv");
+        },
+      },
+      {
+        id: "json",
+        label: "Export JSON (.json)",
+        disabled: !hasResults,
+        onSelect: () => {
+          if (sourceMode === "api" && response) triggerDownload(`encounter-${response.seed}.json`, exportScenesAsJson(response), "application/json");
+          else if (legacyState) triggerDownload(`encounter-${legacyState.seed}.json`, exportDropsAsJson(legacyState.drops), "application/json");
+        },
+      },
+    ],
+    [activeModeLabel, hasResults, legacyState, response, sourceMode, viewMode],
+  );
 
-  const sourceLabel =
-    provider.sourceKind === "studio-starter"
-      ? "Studio Starter"
-      : provider.sourceKind === "custom-json"
-        ? "Custom Data"
-        : "Read-Only API";
+  const creatureOptions = useMemo(
+    () =>
+      (options?.creatures ?? [])
+        .slice()
+        .sort((a, b) => a.label.localeCompare(b.label))
+        .map((c) => ({ value: c.id, label: c.label, meta: humanizeOption(c.taxonomyGroup) })),
+    [options?.creatures],
+  );
 
-  const primaryRollLabel =
-    pack && !pack.release.releaseId.startsWith("encounter")
-      ? "Roll Fresh Results"
-      : "Roll Fresh Encounter";
+  const campaignTagOptions = useMemo(() => {
+    const merged = new Set([
+      ...(options?.suggestedTags ?? DEFAULT_CAMPAIGN_TAGS),
+      ...projectTraits.genres,
+      ...projectTraits.attributes,
+      ...form.campaignTags,
+    ]);
+    return [...merged].sort((a, b) => a.localeCompare(b)).map((t) => ({ value: t, label: humanizeOption(t) }));
+  }, [form.campaignTags, options?.suggestedTags, projectTraits.attributes, projectTraits.genres]);
+
+  const loadingSteps = useMemo<LoadingStep[]>(() => {
+    const ready = !optionsLoading && Boolean(options);
+    return [
+      { id: "connect", label: "Connect Engine", status: ready ? "done" : "active" },
+      { id: "catalogs", label: "Load Catalogs", status: ready ? "done" : "pending" },
+      { id: "roll", label: "Roll Encounters", status: !ready ? "pending" : response && !generating ? "done" : "active" },
+    ];
+  }, [generating, options, optionsLoading, response]);
+
+  const selectedDetail = useMemo(() => {
+    if (!selectedRef || !response) return null;
+    const bundle = response.results.find((b) => b.index === selectedRef.bundleIndex);
+    const element = bundle?.elements[selectedRef.elementIndex];
+    return bundle && element ? { bundle, element, ...selectedRef } : null;
+  }, [response, selectedRef]);
 
   return (
     <div className="app-shell">
       <header className="top-bar">
         <div className="brand-group">
           <h1 className="brand-title">Encounter Table</h1>
-          <span className="brand-sub">
-            {pack ? `${pack.release.releaseId} · ${pack.concepts.length} concepts · ${pack.templates.length} templates` : "Read-only procedural generator"}
-          </span>
+          {hostContext?.projectName && <Tag>{hostContext.projectName}</Tag>}
+          {sourceMode === "legacy" && <Tag>Custom Pack</Tag>}
         </div>
 
         <div className="pill-bar">
+          {sourceMode === "api" && (
+            <SegmentedControl
+              label="Result detail view"
+              value={viewMode}
+              onChange={setViewMode}
+              options={[
+                { value: "gm", label: "GM" },
+                { value: "player", label: "Player" },
+              ]}
+            />
+          )}
+
           {canSaveToHost && (
             <Button
               type="button"
               variant="primary"
               size="compact"
               icon={<BookmarkPlus size={14} />}
-              disabled={loading || !pack || drops.length === 0 || savingToProject}
-              title={`Save current roll table into ${hostContext?.projectName || "active Parchment Worlds project"}`}
-              onClick={handleSaveToProject}
+              disabled={!hasResults || savingToProject || generating}
+              onClick={handleSaveAll}
             >
-              {savingToProject ? "Saving…" : "Save to Project"}
+              {savingToProject ? "Saving…" : "Save All"}
             </Button>
           )}
           {hostSaveStatus && <Status tone={hostSaveStatus.tone}>{hostSaveStatus.text}</Status>}
+
+          <Menu
+            label="Export encounters"
+            items={exportMenuItems}
+            trigger={<IconButton type="button" label="Export results" icon={<Download size={15} />} disabled={!hasResults} />}
+          />
+
           <Dialog
             open={sourceModalOpen}
-            onOpenChange={(open) => {
-              if (open) setSourceError(null);
-              setSourceModalOpen(open);
-            }}
-            title="Read-Only Data Source"
-            description="Consume the bundled studio starter pack, upload or paste your own pw-loot-data-pack/1 JSON, or connect to a read-only HTTPS JSON endpoint."
-            trigger={
-              <Button
-                type="button"
-                variant="subtle"
-                size="compact"
-                icon={<Database size={14} />}
-                title="Switch between studio starter data, custom JSON, or a read-only API endpoint"
-              >
-                {sourceLabel}
-              </Button>
-            }
+            onOpenChange={(open) => { if (open) setSourceError(null); setSourceModalOpen(open); }}
+            title="Data Source"
+            description="Use the Parchment Worlds Encounter API, or load a custom or offline pack."
+            trigger={<IconButton type="button" label="Configure data source" icon={<Database size={15} />} />}
           >
             <div className="dialog-body">
               <SegmentedControl
-                label="Data source mode"
+                label="Data source"
                 value={sourceTab}
-                onChange={(next) => {
-                  setSourceError(null);
-                  setSourceTab(next);
-                }}
+                onChange={(next) => { setSourceError(null); setSourceTab(next); }}
                 options={[
-                  { value: "starter", label: "Studio Starter" },
-                  { value: "custom", label: "Custom JSON" },
-                  { value: "api", label: "Read-Only API" },
+                  { value: "api", label: "Encounter API" },
+                  { value: "custom", label: "Custom Pack" },
+                  { value: "starter", label: "Offline Pack" },
                 ]}
               />
-
               {sourceError && <div className="banner-error">{sourceError}</div>}
-
-              {sourceTab === "starter" && (
+              {sourceTab === "api" && (
                 <div className="dialog-body">
-                  <p className="slot-desc" style={{ margin: 0 }}>
-                    Bundled studio-original approved projection encounter-proactive-foundation-001 (612 concepts, 556 relationships, 34 contextual templates across random encounters and proactive hooks; zero third-party rules text or weights).
-                  </p>
+                  <FormField label="Encounter API Base URL">
+                    <Input type="url" value={apiInput} onChange={(e) => setApiInput(e.target.value)} />
+                  </FormField>
                   <Button
                     type="button"
                     variant="primary"
+                    disabled={!apiInput.trim()}
                     onClick={() => {
-                      setProvider(new BundledStarterDataProvider("./data/studio-starter-pack.json", "Studio Starter Pack (encounter-proactive-foundation-001)"));
+                      initialAutoRollDone.current = false;
+                      setApiUrl(apiInput.trim().replace(/\/+$/, ""));
+                      setSourceMode("api");
                       setSourceModalOpen(false);
                     }}
                   >
-                    Use Studio Starter Pack
+                    Connect API
                   </Button>
                 </div>
               )}
-
               {sourceTab === "custom" && (
                 <div className="dialog-body">
-                  <FormField label="Upload pw-loot-data-pack/1 JSON File">
+                  <FormField label="Upload JSON Pack">
                     <input
                       type="file"
                       accept="application/json,.json"
-                      onChange={(e) => void handleFileUpload(e.target.files?.[0] ?? null)}
+                      onChange={async (e) => {
+                        const file = e.target.files?.[0];
+                        if (!file) return;
+                        const text = await file.text();
+                        setLegacyProvider(new CustomJsonDataProvider(text, `Custom File (${file.name})`));
+                        setSourceMode("legacy");
+                        setSourceModalOpen(false);
+                      }}
                     />
                   </FormField>
-                  <FormField label="Or Paste JSON Directly">
-                    <Textarea
-                      rows={7}
-                      value={customJsonText}
-                      onChange={(e) => setCustomJsonText(e.target.value)}
-                      placeholder='{"schemaVersion":"pw-loot-data-pack/1", ...}'
-                    />
+                  <FormField label="Or Paste pw-loot-data-pack/1 JSON">
+                    <Textarea rows={5} value={customJsonText} onChange={(e) => setCustomJsonText(e.target.value)} />
                   </FormField>
                   <Button
                     type="button"
                     variant="primary"
                     icon={<Upload size={15} />}
-                    onClick={handleLoadCustomJson}
                     disabled={!customJsonText.trim()}
+                    onClick={() => {
+                      try {
+                        setLegacyProvider(new CustomJsonDataProvider(customJsonText, "Custom JSON Pack"));
+                        setSourceMode("legacy");
+                        setSourceModalOpen(false);
+                      } catch (err) {
+                        setSourceError(err instanceof Error ? err.message : String(err));
+                      }
+                    }}
                   >
-                    Load Custom JSON Pack
+                    Load Custom Pack
                   </Button>
+                  <FormField label="Or Read-Only Pack URL">
+                    <div className="seed-row">
+                      <Input type="url" value={packApiInput} onChange={(e) => setPackApiInput(e.target.value)} />
+                      <Button
+                        type="button"
+                        variant="secondary"
+                        size="compact"
+                        disabled={!packApiInput.trim()}
+                        onClick={() => {
+                          setLegacyProvider(new ReadOnlyApiDataProvider(packApiInput));
+                          setSourceMode("legacy");
+                          setSourceModalOpen(false);
+                        }}
+                      >
+                        Load
+                      </Button>
+                    </div>
+                  </FormField>
                 </div>
               )}
-
-              {sourceTab === "api" && (
+              {sourceTab === "starter" && (
                 <div className="dialog-body">
-                  <FormField label="Read-Only HTTPS GET Endpoint">
-                    <Input
-                      type="url"
-                      value={apiUrlInput}
-                      onChange={(e) => setApiUrlInput(e.target.value)}
-                      placeholder="https://example.org/api/reference/projections/encounter-proactive-foundation-001"
-                    />
-                  </FormField>
                   <Button
                     type="button"
                     variant="primary"
-                    onClick={handleLoadApi}
-                    disabled={!apiUrlInput.trim()}
+                    onClick={() => {
+                      setLegacyProvider(new BundledStarterDataProvider("./data/studio-starter-pack.json", "Offline Starter Pack"));
+                      setSourceMode("legacy");
+                      setSourceModalOpen(false);
+                    }}
                   >
-                    Connect Read-Only Endpoint
+                    Use Offline Starter Pack
                   </Button>
                 </div>
               )}
             </div>
           </Dialog>
-
-          <Button
-            type="button"
-            variant="secondary"
-            size="compact"
-            icon={<Download size={14} />}
-            disabled={drops.length === 0}
-            title="Download roll table as Markdown"
-            onClick={() => triggerDownload(`encounter-table-${seed}.md`, exportDropsAsMarkdownTable(drops), "text/markdown")}
-          >
-            MD
-          </Button>
-
-          <Button
-            type="button"
-            variant="secondary"
-            size="compact"
-            icon={<Download size={14} />}
-            disabled={drops.length === 0}
-            title="Download roll table as CSV (books / card decks)"
-            onClick={() => triggerDownload(`encounter-table-${seed}.csv`, exportDropsAsCsv(drops), "text/csv")}
-          >
-            CSV
-          </Button>
-
-          <Button
-            type="button"
-            variant="secondary"
-            size="compact"
-            icon={<Download size={14} />}
-            disabled={drops.length === 0}
-            title="Download structured JSON export"
-            onClick={() => triggerDownload(`encounter-table-${seed}.json`, exportDropsAsJson(drops), "application/json")}
-          >
-            JSON
-          </Button>
         </div>
       </header>
 
-      <main className="workspace">
-        <Panel className="controls-panel" elevation="raised" aria-label="Generator Controls">
-          <h2 className="panel-title">Generator Controls</h2>
-
-          <Button
-            type="button"
-            variant="primary"
-            icon={<Dices size={16} />}
-            onClick={() => setSeed(randomSeed())}
-            disabled={!pack}
-          >
-            {primaryRollLabel}
-          </Button>
-
-          <FormField label="Template">
-            <Select
-              label="Template"
-              value={templateId}
-              onValueChange={handleTemplateChange}
-              placeholder="Choose a template…"
-              options={(pack?.templates ?? []).map((t) => ({
-                value: t.id,
-                label: t.label ?? t.id,
-              }))}
-            />
-          </FormField>
-
-          {availableContextFilters.map((filter) => (
-            <FormField
-              key={filter.contextKey}
-              label={`${filter.label} Filter (${selectedTemplate?.requiredContext.includes(filter.contextKey) ? "Required for context" : "Optional"})`}
+      {sourceMode === "legacy" ? (
+        <LegacyPackWorkspace
+          provider={legacyProvider}
+          initialTemplateId={hostContext?.initialTemplateId ?? undefined}
+          initialSeed={hostContext?.initialSeed ?? undefined}
+          initialBatchCount={hostContext?.initialBatchCount ?? undefined}
+          initialContext={hostContext?.initialContext}
+          onDropsReady={setLegacyState}
+        />
+      ) : (
+        <main className="workspace">
+          <Panel className="controls-panel" elevation="raised" aria-label="Encounter Controls">
+            <Button
+              type="button"
+              variant="primary"
+              icon={<Dices size={16} />}
+              disabled={optionsLoading || generating || !options}
+              onClick={() => void runGenerate(form, undefined, !form.replaySeed.trim())}
             >
-              <Select
-                label={`${filter.label} Filter`}
-                value={contextFilters[filter.contextKey] ?? "any"}
-                onValueChange={(nextVal) =>
-                  setContextFilters((prev) => ({ ...prev, [filter.contextKey]: nextVal }))
-                }
-                options={[
-                  { value: "any", label: `Unbound - any compatible ${filter.label.toLowerCase()}` },
-                  ...filter.options.map((opt) => ({
-                    value: opt.id,
-                    label: opt.label ?? opt.id,
-                  })),
-                ]}
-              />
-            </FormField>
-          ))}
+              {generating ? "Rolling…" : "Generate Encounter"}
+            </Button>
 
-          <FormField label="Roll Table Size">
-            <Select
-              label="Roll Table Size"
-              value={String(batchCount)}
-              onValueChange={(v) => setBatchCount(Number(v))}
-              options={ROLL_SIZE_OPTIONS}
-            />
-          </FormField>
+            {options && (
+              <>
+                <FormField label="Generator Mode">
+                  <Select
+                    label="Generator Mode"
+                    value={form.mode}
+                    onValueChange={(v) => {
+                      const next = { ...form, mode: v, replaySeed: "" };
+                      setForm(next);
+                      void runGenerate(next, undefined, true);
+                    }}
+                    options={options.modes.map((m) => ({ value: m.id, label: m.label }))}
+                  />
+                </FormField>
 
-          <FormField label="Deterministic Seed">
-            <div className="seed-row">
-              <Input
-                id="seed-input"
-                name="seed"
-                type="text"
-                aria-label="Deterministic Seed"
-                value={seed}
-                onChange={(e) => setSeed(e.target.value)}
-                placeholder="Enter any seed..."
-              />
-              <IconButton
-                type="button"
-                label="Roll a fresh deterministic seed"
-                icon={<RefreshCw size={14} />}
-                onClick={() => setSeed(randomSeed())}
-              />
-            </div>
-          </FormField>
+                <FormField label="Habitat / Biome">
+                  <Select
+                    label="Habitat"
+                    value={form.habitatId}
+                    onValueChange={(v) => setForm((p) => ({ ...p, habitatId: v }))}
+                    options={[
+                      { value: "auto", label: "Auto (Weighted)" },
+                      ...options.habitats.map((h) => ({ value: h.id, label: h.label })),
+                    ]}
+                  />
+                </FormField>
 
-          {selectedTemplate && (
-            <div className="meta-strip">
-              {pack && (
-                <div>
-                  <strong>Destination:</strong> {pack.release.destinationId}
+                <FormField label="Creatures">
+                  <SearchableMultiSelect
+                    label="Creatures"
+                    values={form.creatureIds}
+                    onValuesChange={(vals) => setForm((p) => ({ ...p, creatureIds: vals }))}
+                    options={creatureOptions}
+                    placeholder="Any / Auto"
+                    searchPlaceholder="Search creatures…"
+                  />
+                </FormField>
+
+                <div className="two-col-fields">
+                  <FormField label="Threat">
+                    <Select
+                      label="Threat Scale"
+                      value={form.threatScale}
+                      onValueChange={(v) => setForm((p) => ({ ...p, threatScale: v }))}
+                      options={[
+                        { value: "auto", label: "Auto" },
+                        ...options.threatScales.map((t) => ({ value: t, label: humanizeOption(t) })),
+                      ]}
+                    />
+                  </FormField>
+                  <FormField label="Arc">
+                    <Select
+                      label="Arc Progression"
+                      value={form.arcProgression}
+                      onValueChange={(v) => setForm((p) => ({ ...p, arcProgression: v }))}
+                      options={[
+                        { value: "auto", label: "Auto" },
+                        ...options.arcProgressions.map((a) => ({ value: a, label: humanizeOption(a) })),
+                      ]}
+                    />
+                  </FormField>
                 </div>
-              )}
-              <div>
-                <strong>Output:</strong> {selectedTemplate.output ?? "draft-suggestion"}
-              </div>
-              {selectedTemplate.note && <div>{selectedTemplate.note}</div>}
-              <div>
-                <strong>Source:</strong> {provider.label}
-              </div>
-            </div>
-          )}
-        </Panel>
 
-        <section aria-label="Generated Results">
-          {error && <div className="banner-error">{error}</div>}
-          {loading && <Panel className="controls-panel">Loading read-only data pack…</Panel>}
-
-          {!loading && pack && (
-            <>
-              <div className="results-header">
-                <h2 className="results-title">
-                  {selectedTemplate?.label ?? "Generated Results"} ({drops.length === 1 ? "1 result" : `d${drops.length}`})
-                </h2>
-                <div className="results-tags">
-                  {activeFilterCount > 0 && (
-                    <Status tone="info">{activeFilterCount} context {activeFilterCount === 1 ? "filter" : "filters"} active</Status>
-                  )}
-                  <Tag>Seed: {seed}</Tag>
+                <div className="two-col-fields">
+                  <FormField label="Party Level">
+                    <Input type="number" min={1} max={20} placeholder="Auto" value={form.partyLevel} onChange={(e) => setForm((p) => ({ ...p, partyLevel: e.target.value }))} />
+                  </FormField>
+                  <FormField label="Party Size">
+                    <Input type="number" min={1} max={12} placeholder="Auto" value={form.partySize} onChange={(e) => setForm((p) => ({ ...p, partySize: e.target.value }))} />
+                  </FormField>
                 </div>
-              </div>
 
-              <Status tone="info">Draft suggestions only. These results do not validate or modify canonical world state.</Status>
-              {!!drops[0]?.missingRequiredContext?.length && (
-                <details className="meta-strip">
-                  <summary>Missing required context ({drops[0].missingRequiredContext.length})</summary>
-                  <p>Unbound selections can be used as draft fragments. These inputs must be resolved by the consuming model before applying a result.</p>
-                  <ul>{drops[0].missingRequiredContext.map((key) => <li key={key}>{key}</li>)}</ul>
-                </details>
-              )}
-              <div className="drop-grid">
-                {drops.map((drop) => (
-                  <Panel key={`${drop.seed}-${drop.dropIndex}`} className="drop-card">
-                    <div className="drop-card-head">
-                      <span className="drop-index">#{drop.dropIndex}</span>
-                      <Tag>{drop.outputKind}</Tag>
-                    </div>
+                <div className="two-col-fields">
+                  <FormField label="Ruleset">
+                    <Select
+                      label="Ruleset"
+                      value={form.ruleset}
+                      onValueChange={(v) => setForm((p) => ({ ...p, ruleset: v }))}
+                      options={options.rulesets.map((r) => ({ value: r.id, label: r.label }))}
+                    />
+                  </FormField>
+                  <FormField label="Results">
+                    <Select
+                      label="Result Count"
+                      value={String(form.count)}
+                      onValueChange={(v) => setForm((p) => ({ ...p, count: Number(v) }))}
+                      options={COUNT_OPTIONS}
+                    />
+                  </FormField>
+                </div>
 
-                    {drop.slots.map((slot) => (
-                      <div key={slot.slotName} className="slot-row">
-                        <span className="slot-label">
-                          {slot.slotName} · {slot.candidateCount} candidates ·{" "}
-                          {slot.weightingApplied === "custom-weights" ? "weighted" : "uniform"}
-                          {slot.relationshipApplied ? " · filtered" : ""}
-                        </span>
-                        {slot.status === "no-candidate" ? (
-                          <span className="slot-empty">No matching candidate for current filter</span>
+                <details className="advanced-disclosure">
+                  <summary>Campaign &amp; Replay</summary>
+                  <div className="advanced-body">
+                    <FormField label="Setting &amp; Campaign Tags">
+                      <SearchableMultiSelect
+                        label="Setting and Campaign Tags"
+                        values={form.campaignTags}
+                        onValuesChange={(vals) => setForm((p) => ({ ...p, campaignTags: vals }))}
+                        options={campaignTagOptions}
+                        placeholder="Select tags…"
+                        searchPlaceholder="Search or add tag…"
+                        allowCustom
+                      />
+                    </FormField>
+
+                    <Checkbox
+                      label="Allow rare unexpected twists"
+                      checked={form.allowAnomalies}
+                      onChange={(e) => setForm((p) => ({ ...p, allowAnomalies: e.target.checked }))}
+                    />
+
+                    <FormField label="Replay Seed">
+                      <div className="seed-row">
+                        <Input type="text" placeholder="Blank = fresh roll" value={form.replaySeed} onChange={(e) => setForm((p) => ({ ...p, replaySeed: e.target.value }))} />
+                        {form.replaySeed.trim() ? (
+                          <IconButton type="button" label="Clear seed" icon={<RefreshCw size={14} />} onClick={() => setForm((p) => ({ ...p, replaySeed: "" }))} />
                         ) : (
-                          slot.selected.map((concept) => (
-                            <div key={concept.id}>
-                              <div className="slot-value">{concept.label ?? concept.id}</div>
-                              {concept.description && (
-                                <div className="slot-desc">{concept.description}</div>
-                              )}
-                            </div>
-                          ))
+                          <IconButton
+                            type="button"
+                            label={copiedSeed ? "Copied" : "Copy last seed"}
+                            icon={<Copy size={14} />}
+                            disabled={!response?.seed}
+                            onClick={() => {
+                              if (!response?.seed || !navigator.clipboard) return;
+                              void navigator.clipboard.writeText(response.seed).then(() => {
+                                setCopiedSeed(true);
+                                setTimeout(() => setCopiedSeed(false), 1600);
+                              });
+                            }}
+                          />
                         )}
                       </div>
-                    ))}
-                  </Panel>
-                ))}
+                    </FormField>
+                  </div>
+                </details>
+              </>
+            )}
+          </Panel>
+
+          <section aria-label="Generated Encounters">
+            {apiError && (
+              <div className="banner-error banner-error-row">
+                <span>{apiError}</span>
+                <Button type="button" variant="secondary" size="compact" onClick={() => setSourceMode("legacy")}>
+                  Use Offline Pack
+                </Button>
               </div>
-            </>
-          )}
-        </section>
-      </main>
+            )}
+
+            {(optionsLoading || (!response && generating)) && !apiError && (
+              <LoadingTracker
+                title="Preparing Encounter Table"
+                subtitle={optionsLoading ? "Connecting to Encounter Engine…" : "Rolling first encounter…"}
+                steps={loadingSteps}
+              />
+            )}
+
+            {!optionsLoading && response && selectedDetail ? (
+              <ElementDetailView
+                bundleTitle={selectedDetail.bundle.title}
+                bundleSubtitle={selectedDetail.bundle.subtitle}
+                element={selectedDetail.element}
+                viewMode={viewMode}
+                rerolling={rerollingKey === `${selectedDetail.bundleIndex}-${selectedDetail.elementIndex}`}
+                onBack={() => setSelectedRef(null)}
+                onRerollElement={() => void handleRerollElement(selectedDetail.bundleIndex, selectedDetail.elementIndex)}
+              />
+            ) : !optionsLoading && response ? (
+              <>
+                <div className="results-header">
+                  <h2 className="results-title">{activeModeLabel}</h2>
+                  <div className="results-tags">
+                    <Tag>{humanizeOption(response.resolvedContext.arcProgression)}</Tag>
+                    <Tag>Lv {response.resolvedContext.effectiveLevel}</Tag>
+                    {response.resolvedContext.threatScale && <Tag>{humanizeOption(response.resolvedContext.threatScale)}</Tag>}
+                    {copiedSeed && <Status tone="success">Seed copied</Status>}
+                  </div>
+                </div>
+                <div className={`drop-grid ${response.results.length === 1 ? "drop-grid-single" : ""}`}>
+                  {response.results.map((bundle) => (
+                    <SceneResultCard
+                      key={`${response.seed}-${bundle.index}`}
+                      bundle={bundle}
+                      totalCount={response.results.length}
+                      viewMode={viewMode}
+                      canSaveToHost={canSaveToHost}
+                      savingToProject={savingToProject}
+                      rerollingKey={rerollingKey}
+                      onSelectElement={(bundleIndex, elementIndex) => setSelectedRef({ bundleIndex, elementIndex })}
+                      onRerollElement={(bundleIndex, elementIndex) => void handleRerollElement(bundleIndex, elementIndex)}
+                      onDownloadBundle={handleDownloadBundle}
+                      onSaveBundle={(b) => void saveApiResponse(sliceSingleSceneResponse(response, b))}
+                    />
+                  ))}
+                </div>
+              </>
+            ) : null}
+          </section>
+        </main>
+      )}
 
       <footer className="footer-bar">
-        <span>Three-Wheeled Sloth Studio · Encounter Table (AGPL-3.0-only)</span>
-        <span>
-          {pack ? pack.release.attribution : "Read-only open generator · Bring your own pw-loot-data-pack/1 JSON or read-only API"}
-        </span>
+        <span>Encounter Table · Three-Wheeled Sloth Studio</span>
+        {sourceMode === "api" && response && <span className="footer-seed">Seed: {response.seed}</span>}
       </footer>
     </div>
   );
