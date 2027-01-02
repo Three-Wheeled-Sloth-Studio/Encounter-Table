@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useState } from "react";
 import { Button, Panel, SegmentedControl, Status, Tag, Tooltip } from "@tws-ui/core/react";
-import { ArrowLeft, Backpack, ChevronRight, Copy, Feather, Info, RefreshCw, Shield } from "lucide-react";
+import { ArrowLeft, Backpack, ChevronRight, Copy, Feather, Info, Maximize2, RefreshCw, Shield, X } from "lucide-react";
 import {
   deriveApiOrigin,
   humanizeOption,
@@ -41,6 +41,22 @@ export function ActorDrillThroughView({
   const [lootLoading, setLootLoading] = useState(false);
   const [lootError, setLootError] = useState<string | null>(null);
   const [copied, setCopied] = useState(false);
+  const [artFailed, setArtFailed] = useState(false);
+  const [lightboxArt, setLightboxArt] = useState<{ imageUrl: string; caption: string } | null>(null);
+
+  useEffect(() => {
+    setArtFailed(false);
+    setLightboxArt(null);
+  }, [statBlock?.art?.imageUrl]);
+
+  useEffect(() => {
+    if (!lightboxArt) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setLightboxArt(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [lightboxArt]);
 
   const apiOrigin = deriveApiOrigin(apiUrl);
 
@@ -229,14 +245,36 @@ export function ActorDrillThroughView({
             {statsLoading && <p className="item-detail-muted">Building quick stat block…</p>}
             {!statsLoading && statBlock && (
               <>
-                <dl className="item-spec-grid">
-                  {statBlock.metrics.map((m) => (
-                    <div key={m.label} className="item-spec">
-                      <dt>{m.label}</dt>
-                      <dd>{m.value}</dd>
-                    </div>
-                  ))}
-                </dl>
+                <div className={statBlock.art?.imageUrl && !artFailed ? "sheet-hero-with-art" : undefined}>
+                  {statBlock.art?.imageUrl && !artFailed && (
+                    <button
+                      type="button"
+                      className="catalog-art-frame"
+                      onClick={() => setLightboxArt({ imageUrl: statBlock.art!.imageUrl, caption: statBlock.name })}
+                      title="Click to enlarge illustration"
+                    >
+                      <img
+                        src={statBlock.art.imageUrl}
+                        alt={statBlock.art.alt || statBlock.name}
+                        className="catalog-art-img"
+                        loading="lazy"
+                        onError={() => setArtFailed(true)}
+                      />
+                      <span className="catalog-art-zoom-badge" aria-hidden="true">
+                        <Maximize2 size={12} />
+                      </span>
+                    </button>
+                  )}
+
+                  <dl className="item-spec-grid">
+                    {statBlock.metrics.map((m) => (
+                      <div key={m.label} className="item-spec">
+                        <dt>{m.label}</dt>
+                        <dd>{m.value}</dd>
+                      </div>
+                    ))}
+                  </dl>
+                </div>
 
                 <div className="item-detail-sections">
                   {statBlock.traits.map((t) => (
@@ -283,6 +321,16 @@ export function ActorDrillThroughView({
                       return (
                         <li key={`${item.itemId}-${idx}`} className="loot-item-row-compact">
                           <span className="loot-item-name">
+                            {item.art?.imageUrl && (
+                              <button
+                                type="button"
+                                className="catalog-art-thumb-btn"
+                                onClick={() => setLightboxArt({ imageUrl: item.art!.imageUrl, caption: displayName })}
+                                title={`View ${displayName} illustration`}
+                              >
+                                <img src={item.art.imageUrl} alt={item.art.alt || displayName} className="catalog-art-thumb" loading="lazy" />
+                              </button>
+                            )}
                             {item.quantity > 1 && <span className="loot-qty">{item.quantity}×</span>}
                             {displayName}
                           </span>
@@ -322,6 +370,29 @@ export function ActorDrillThroughView({
           </>
         )}
       </Panel>
+
+      {lightboxArt && (
+        <div
+          className="catalog-art-lightbox"
+          role="dialog"
+          aria-modal="true"
+          aria-label={lightboxArt.caption}
+          onClick={() => setLightboxArt(null)}
+        >
+          <div className="catalog-art-lightbox-inner" onClick={(e) => e.stopPropagation()}>
+            <button
+              type="button"
+              className="catalog-art-lightbox-close"
+              onClick={() => setLightboxArt(null)}
+              aria-label="Close illustration preview"
+            >
+              <X size={18} />
+            </button>
+            <img src={lightboxArt.imageUrl} alt={lightboxArt.caption} className="catalog-art-lightbox-img" />
+            <div className="catalog-art-lightbox-caption">{lightboxArt.caption}</div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

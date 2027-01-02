@@ -41,6 +41,13 @@ export interface SceneActorRef {
   wealthTier?: string;
 }
 
+export interface CatalogArtRef {
+  entryId: string;
+  imageUrl: string;
+  hash: string;
+  alt: string;
+}
+
 export interface StatBlockResponse {
   schemaVersion: "pw-stat-block/1";
   subjectKind: "creature" | "npc";
@@ -56,6 +63,7 @@ export interface StatBlockResponse {
   habitats?: string[];
   harvestParts?: string[];
   lairFeatures?: string[];
+  art?: CatalogArtRef;
   equipmentRequest?: {
     entityId?: string;
     roleOrClass?: string;
@@ -76,6 +84,7 @@ export interface DrillLootItem {
   estimatedValueUnits: number;
   estimatedValueFormatted?: string;
   enchantment?: { label: string; effect: string; unidentifiedCue: string };
+  art?: CatalogArtRef;
 }
 
 export interface DrillLootResponse {
